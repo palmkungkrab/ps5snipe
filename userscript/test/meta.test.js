@@ -25,6 +25,7 @@ test('metadata block has the required lines', () => {
   has('@match https://www.jib.co.th/*');
   has('@match https://www.dotlife.store/*');
   has('@match https://www.makro.pro/*');
+  has('@match https://store.sony.co.th/*');
   has('@grant GM_getValue');
   has('@grant GM_setValue');
   has('@grant GM_xmlhttpRequest');
@@ -71,4 +72,11 @@ test('store table', () => {
 
 test('page fetch: a per-request init overrides the defaults (the Dotlife feed must not send cookies)', () => {
   assert.match(text, /fetch\(url, \{ cache: 'no-store', credentials: 'include', signal: AbortSignal\.timeout\(30000\), \.\.\.init \}\)/);
+});
+
+test('the Sony tab runs the login guard, reloads only when its round asks, and waits for Sony scripts first', () => {
+  assert.match(text, /store\.guard \? await PS5W\.runGuard\(env, store\) : await PS5W\.runCheck\(env, store\)/);
+  assert.match(text, /if \(r\.reload\) loopTimer = setTimeout\(\(\) => env\.reload\(\), r\.delayMs\);/);
+  assert.match(text, /store\.guard \? PS5W\.GUARD_SETTLE_MS : PS5W\.firstDelayMs\(/);
+  assert.match(text, /document\.title = view\.guard \? PS5W\.guardTitle\(view\.login\) : PS5W\.tabTitle\(view\.mode, store\.name\);/);
 });

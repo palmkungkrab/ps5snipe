@@ -1,6 +1,7 @@
 # Laptop browser watcher
 
-A small Tampermonkey script. It watches **Powerbuy, Banana IT, JIB, Dotlife and Makro PRO** from real Chrome tabs on the laptop.
+A small Tampermonkey script. It watches **Powerbuy, Banana IT, JIB, Dotlife and Makro PRO** from real Chrome tabs on the laptop,
+and one more tab guards your **Sony Store login** (see [Sony Store login guard](#sony-store-login-guard)).
 Real Chrome gets past the checks that block the Python watcher. When a PS5 console comes into stock,
 it pings your Discord with an `@mention`.
 
@@ -44,6 +45,7 @@ That ending is what tells the script "this tab is a watcher".
 | JIB | `https://www.jib.co.th/web/product/product_search/0?str_search=playstation%205#ps5watch` |
 | Dotlife | `https://www.dotlife.store/digital-lifestyle/gaming-toy/gaming-console.html?brand%5Bfilter%5D=SONY%2C481&page=1#ps5watch` |
 | Makro PRO | `https://www.makro.pro/c/search?q=ps5#ps5watch` (no `/th`: Makro drops `#ps5watch` when it removes it) |
+| Sony Store login guard | `https://store.sony.co.th/collections/playstation#ps5watch` |
 
 Open each bookmark in its own tab. Leave the five tabs open.
 
@@ -64,7 +66,7 @@ new link here (and into `.env`).
 ## 5. Set up Chrome
 
 1. **Settings → Performance → Always keep these sites active.** Add `powerbuy.co.th`, `bnn.in.th`,
-   `jib.co.th`, `dotlife.store` and `makro.pro`. ([Chrome help](https://support.google.com/chrome/answer/12929150))
+   `jib.co.th`, `dotlife.store`, `makro.pro` and `store.sony.co.th`. ([Chrome help](https://support.google.com/chrome/answer/12929150))
 2. **Settings → On startup → Continue where you left off.**
 3. Make sure Chrome starts when you sign in to Windows.
    Then after a reboot and a sign-in, the watcher tabs come back by themselves.
@@ -82,6 +84,21 @@ new link here (and into `.env`).
 - **Do not use Chrome's "Duplicate tab" on a watcher tab.** The copy keeps the same tab identity,
   so you get two watchers. Open the bookmark instead.
 - **Don't shop in a watcher tab.** To buy, open the store in another tab and leave the watcher tab alone.
+
+## Sony Store login guard
+
+GitHub watches Sony's stock. This tab only keeps you **logged in**, so you can add to cart the moment a drop comes.
+Sony logs you out often. Its login (MySony) sits on top of the shop's own login, and losing the MySony session
+logs you out of the shop too (best guess from the shop's scripts, 2026-11-30).
+
+- Use this tab in the Chrome you buy with, and log in to Sony Store there.
+- While you're logged in, the tab reloads itself about every 10 minutes.
+- If Sony logs you out, Discord gets an `@mention`: **🔑 Sony Store logged you out**, with how long the login lasted.
+  Log in again in any Sony tab. The guard looks every minute and says **✅ Logged in to Sony Store again**.
+- Logging in from the guard tab itself sends you back without `#ps5watch`, so that tab stops guarding.
+  Log in from another tab, or reopen the bookmark afterwards.
+- Those "logged in for …" times tell us whether reloading keeps you logged in. If logouts still come at the same
+  times, Sony has a fixed login limit and the ping is the useful part.
 
 ## Makro PRO note
 

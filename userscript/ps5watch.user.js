@@ -1,13 +1,14 @@
 // ==UserScript==
 // @name         PS5 watch (laptop)
 // @namespace    https://github.com/palmkungkrab/ps5snipe
-// @version      1.2.1
-// @description  Watches Powerbuy, Banana IT, JIB, Dotlife and Makro PRO for PS5 consoles from real Chrome tabs
+// @version      1.3.0
+// @description  Watches Powerbuy, Banana IT, JIB, Dotlife and Makro PRO for PS5 consoles from real Chrome tabs, and guards the Sony Store login
 // @match        https://www.powerbuy.co.th/*
 // @match        https://www.bnn.in.th/*
 // @match        https://www.jib.co.th/*
 // @match        https://www.dotlife.store/*
 // @match        https://www.makro.pro/*
+// @match        https://store.sony.co.th/*
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
@@ -48,6 +49,9 @@ PS5W.STORES = {
   // Server-rendered search page (Next.js): product data with a stock flag is in __NEXT_DATA__, like Powerbuy.
   // No /th prefix: Thai is the default language, and the app rewrites /th/... to /... and drops #ps5watch (seen live).
   makro: { key: 'makro', name: 'Makro PRO', host: 'www.makro.pro', searchPath: '/c/search?q=ps5', hcSlug: 'makro' },
+  // Not a stock watcher (GitHub watches Sony's feed): a login guard. Sony logs Palm out often, so he couldn't add to
+  // cart during a drop (2026-11-30). The tab reloads to keep the login fresh and pings Discord when it's gone.
+  sony: { key: 'sony', name: 'Sony Store', host: 'store.sony.co.th', searchPath: '/collections/playstation', guard: true },
 };
 
 PS5W.storeForHost = function storeForHost(host) {
@@ -358,6 +362,7 @@ PS5W.renderBox = function renderBox(view) {
     if (view.passive) return `<div class="pill passive">${esc(view.pillText)}</div>`;
     return `<button class="pill" data-act="expand">${esc(view.pillText)}</button>`;
   }
+  if (view.guard && mode !== 'setup') return PS5W.renderGuardBox(view);
   const hd = `<div class="hd"><span>🎮 PS5 watch · ${store}</span><button class="x" title="Shrink" data-act="shrink">✕</button></div>`;
   if (mode === 'setup') {
     const s = view.settings || {};
@@ -966,12 +971,137 @@ PS5W.sendTest = async function sendTest(env, store) {
 
 // Text of the shrunk box.
 PS5W.pillText = function pillText(view) {
+  if (view.guard && view.mode !== 'setup') {
+    if (view.login === 'in') return `🟢 Sony login · ${clock(view.lastCheck).slice(0, 5)}`;
+    if (view.login === 'out') return '⚠️ Logged out · Sony';
+    if (view.login === 'unknown') return '⚠️ Sony login ?';
+    return '🔑 Sony login';
+  }
   if (view.mode === 'stock') return `🔥 IN STOCK · ${view.storeName}`;
   if (view.mode === 'warn') return `⚠️ Needs you · ${view.storeName}`;
   if (view.mode === 'setup') return '⚙️ Set up';
   if (!view.lastCheck) return `🟢 ${view.storeName}`;
   const d = new Date(view.lastCheck);
   return `🟢 ${view.storeName} · ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+};
+
+// ---------------------------------------------------------------- sony login guard
+PS5W.GUARD_RELOAD_MS = 600000; // logged in: reload the tab about every 10 min (+/- 1 min)
+PS5W.GUARD_JITTER_MS = 60000;
+PS5W.GUARD_RECHECK_MS = 60000; // logged out or unreadable: look again every minute, without reloading
+PS5W.GUARD_SETTLE_MS = 20000; // after a page load, let Sony's own login scripts finish first
+PS5W.GUARD_KEY = 'sony-login';
+
+// The theme's settings script renders isLoggedIn: Boolean(<customer>): empty when logged out (seen 2026-11-30).
+// Shopify's analytics meta carries "customerId" only for a logged-in customer.
+PS5W.parseSonyLogin = function parseSonyLogin(status, html) {
+  if (status !== 200) return { state: 'unknown', why: `HTTP ${status}` };
+  const text = String(html || '');
+  const m = /isLoggedIn\s*:\s*Boolean\(([^)]*)\)/.exec(text);
+  if (m) {
+    const inside = m[1].trim().replace(/^["']|["']$/g, '').trim();
+    return { state: ['', 'false', 'null', 'undefined', '0'].includes(inside) ? 'out' : 'in' };
+  }
+  if (/"customerId"\s*:\s*\d+/.test(text)) return { state: 'in' };
+  return { state: 'unknown', why: 'no login marker on the page' };
+};
+
+// prev: the stored { state, since } (or nothing). Unknown keeps what we knew and never pings.
+PS5W.guardStep = function guardStep(prev, login, now) {
+  const known = prev && (prev.state === 'in' || prev.state === 'out') && Number.isFinite(prev.since) ? prev : null;
+  if (login.state !== 'in' && login.state !== 'out') return { record: known, alert: null, inForMs: null };
+  if (known && known.state === login.state) return { record: known, alert: null, inForMs: null };
+  if (login.state === 'out') {
+    return { record: { state: 'out', since: now }, alert: 'out', inForMs: known ? now - known.since : null };
+  }
+  return { record: { state: 'in', since: now }, alert: known ? 'backIn' : null, inForMs: null };
+};
+
+PS5W.duration = function duration(ms) {
+  const mins = Math.floor(ms / 60000);
+  if (mins < 1) return 'under a minute';
+  if (mins < 60) return `${mins} min`;
+  return `${Math.floor(mins / 60)} h ${mins % 60} min`;
+};
+
+PS5W.buildLoggedOut = function buildLoggedOut(userId, inForMs) {
+  const lasted = inForMs == null ? '' : `You were logged in for ${PS5W.duration(inForMs)}. `;
+  const store = PS5W.STORES.sony;
+  return {
+    content: `<@${userId}> 🔑 **Sony Store logged you out** ${PS5W.LABEL}\n${lasted}`
+      + `Log in again now, so you can add to cart when the next drop comes: https://${store.host}${store.searchPath}`,
+    allowed_mentions: { users: [userId] },
+  };
+};
+
+PS5W.buildLoggedInAgain = function buildLoggedInAgain() {
+  return { content: `✅ Logged in to Sony Store again ${PS5W.LABEL}`, allowed_mentions: { parse: [] } };
+};
+
+PS5W.guardTitle = function guardTitle(login) {
+  if (login === 'in') return '🟢 Sony login OK';
+  if (login === 'out') return '⚠️ Logged out · Sony Store';
+  if (login === 'unknown') return '⚠️ Sony login ?';
+  return '🔑 Sony login guard';
+};
+
+function guardStatus(view) {
+  const esc = PS5W.escapeHtml;
+  const checked = view.lastCheck ? ` · checked ${clock(view.lastCheck)}` : '';
+  if (view.login === 'in') {
+    return `<div class="st">🟢 Logged in since ${clock(view.since)}${checked}<br>This tab reloads about every 10 min to keep you logged in.</div>`;
+  }
+  if (view.login === 'out') {
+    const since = Number.isFinite(view.since) ? ` (since ${clock(view.since)})` : '';
+    return `<div class="st warn">⚠️ You're LOGGED OUT of Sony Store${since}.<br>Log in again in any Sony tab. This tab looks every minute.</div>`;
+  }
+  if (view.login === 'unknown') {
+    return `<div class="st warn">⚠️ Can't tell if you're logged in: ${esc(view.why || 'unknown')}${checked}.<br>Looking again in a minute.</div>`;
+  }
+  return '<div class="st">🔑 Checking your login in a few seconds…</div>';
+}
+
+PS5W.renderGuardBox = function renderGuardBox(view) {
+  const hd = '<div class="hd"><span>🔑 Sony login guard</span><button class="x" title="Shrink" data-act="shrink">✕</button></div>';
+  return `<div class="box">${hd}${guardStatus(view)}
+<div class="ft"><span${view.discordOk ? ' class="ok"' : ''}>Discord ${view.discordOk ? '✓' : '✗'}</span><span><button class="b" data-act="test">Test ping</button> <button class="b" data-act="settings">Settings</button></span></div></div>`;
+};
+
+// One guard round. Returns { delayMs, reload } (reload: the next step reloads the tab), or null without settings.
+PS5W.runGuard = async function runGuard(env, store) {
+  const mem = memoryOf(env);
+  const settings = usableSettings(env, store);
+  if (!settings) return null;
+  const now = env.now();
+  let login;
+  try {
+    const page = await fetchPage(env, `https://${store.host}${store.searchPath}`);
+    login = PS5W.parseSonyLogin(page.status, page.text);
+  } catch (e) {
+    login = { state: 'unknown', why: `${e && e.network ? 'network error' : 'check failed'}: ${e && e.message ? e.message : e}` };
+  }
+  const stored = env.getItems(PS5W.GUARD_KEY);
+  const step = PS5W.guardStep(stored && typeof stored === 'object' ? stored : null, login, now);
+  if (step.record) env.setItems(PS5W.GUARD_KEY, step.record);
+  if (step.alert) {
+    const payload = step.alert === 'out' ? PS5W.buildLoggedOut(settings.userId, step.inForMs) : PS5W.buildLoggedInAgain();
+    mem.discordOk = await settled(() => env.postDiscord(payload));
+  }
+  show(env, mem, {
+    guard: true,
+    mode: login.state === 'in' ? 'ok' : 'warn',
+    storeName: store.name,
+    login: login.state,
+    why: login.why,
+    since: step.record ? step.record.since : null,
+    lastCheck: now,
+    discordOk: mem.discordOk,
+  });
+  if (login.state === 'in') {
+    const delayMs = PS5W.GUARD_RELOAD_MS - PS5W.GUARD_JITTER_MS + Math.floor(env.random() * 2 * PS5W.GUARD_JITTER_MS);
+    return { delayMs, reload: true };
+  }
+  return { delayMs: PS5W.GUARD_RECHECK_MS, reload: false };
 };
 
 // ---------------------------------------------------------------- browser
@@ -1009,7 +1139,8 @@ function bootstrap() {
   const pill = (text) => paint(PS5W.renderBox({ mode: 'pill', storeName: store.name, pillText: text, passive: true }));
 
   // Any other tab of the store (shopping, checkout): never checks, never reloads, never touches the title.
-  const showOtherPill = () => pill(lockNow() === 'other' ? 'PS5 watch running in another tab' : 'PS5 watch: no watcher tab open');
+  const what = store.guard ? 'Sony login guard' : 'PS5 watch';
+  const showOtherPill = () => pill(lockNow() === 'other' ? `${what} running in another tab` : `${what}: no ${store.guard ? 'guard' : 'watcher'} tab open`);
   const asNonWatcher = () => {
     showOtherPill();
     setInterval(showOtherPill, OTHER_RETRY_MS);
@@ -1039,7 +1170,8 @@ function bootstrap() {
       : PS5W.renderBox(view));
   };
   const setupView = (settings, errors) => ({ mode: 'setup', storeName: store.name, settings, errors });
-  const waitingView = () => ({ mode: 'ok', storeName: store.name, lastCheck: null, products: [], discordOk: true, hcOk: true });
+  const waitingView = () => ({ mode: 'ok', storeName: store.name, lastCheck: null, products: [], discordOk: true, hcOk: true,
+    ...(store.guard ? { guard: true, login: 'wait' } : {}) });
 
   function gmRequest(details) {
     return new Promise((resolve, reject) => {
@@ -1096,7 +1228,7 @@ function bootstrap() {
     },
     render: (view) => {
       if (left) return;
-      document.title = PS5W.tabTitle(view.mode, store.name);
+      document.title = view.guard ? PS5W.guardTitle(view.login) : PS5W.tabTitle(view.mode, store.name);
       if (view.mode === 'setup') {
         editing = true;
         draw(view);
@@ -1147,13 +1279,15 @@ function bootstrap() {
     }
     let r;
     try {
-      r = await PS5W.runCheck(env, store);
+      r = store.guard ? await PS5W.runGuard(env, store) : await PS5W.runCheck(env, store);
     } catch (e) {
       r = { delayMs: PS5W.nextDelayMs('normal', Math.random()) }; // never let the loop die
     }
     if (!holding) return;
     if (r) {
-      loopTimer = setTimeout(tick, r.delayMs);
+      // The guard's logged-in round asks for a page reload (Sony's own scripts refresh the login), not a fetch.
+      if (r.reload) loopTimer = setTimeout(() => env.reload(), r.delayMs);
+      else loopTimer = setTimeout(tick, r.delayMs);
     } else {
       running = false; // reloading, or waiting for settings (another tab may save them)
       clearTimeout(settingsTimer);
@@ -1165,7 +1299,7 @@ function bootstrap() {
   function start() {
     if (running || !holding) return;
     running = true;
-    const delay = PS5W.firstDelayMs(readJson(() => sessionStorage, LAST_CHECK_KEY, undefined), Date.now(), Math.random());
+    const delay = store.guard ? PS5W.GUARD_SETTLE_MS : PS5W.firstDelayMs(readJson(() => sessionStorage, LAST_CHECK_KEY, undefined), Date.now(), Math.random());
     if (delay <= 0) {
       tick();
       return;

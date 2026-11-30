@@ -50,3 +50,17 @@ def test_github_pings_say_they_came_from_github():
     run = next(s["run"] for s in wf["jobs"]["watch"]["steps"] if s.get("name") == "Check stock")
     assert """--source '"$SOURCE_LABEL"'""" in run       # watch line goes through eval
     assert '--source "$SOURCE_LABEL"' in run             # one-off test line (no eval)
+
+
+def test_github_watches_sony_only():
+    # JIB blocks GitHub's servers in runs of 6-7 checks (HTTP 403, 2026-11-30) and the laptop already
+    # watches it, so GitHub's one job is Sony.
+    assert load()["env"]["SITES"] == '--site "Sony Store TH"'
+
+
+def test_sony_is_checked_at_least_every_15_seconds():
+    # Sony drops on 2026-11-30 lasted under ~30 s (seen once, gone at the next check), so a 30 s gap
+    # catches a drop late or misses it.
+    cfg = yaml.safe_load((WORKFLOW.parent.parent.parent / "config.yaml").read_text(encoding="utf-8"))
+    sony = next(s for s in cfg["sites"] if s["name"] == "Sony Store TH")
+    assert sony["interval_seconds"] <= 15

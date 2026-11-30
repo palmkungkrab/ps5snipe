@@ -4,8 +4,8 @@ Watches Thai online stores for **PS5 console** restocks and pings you on **Disco
 
 | Store | How it's checked | Status |
 |---|---|---|
-| [Sony Store TH](https://store.sony.co.th/collections/playstation) | Shopify JSON feed, every ~30s | ✅ works on GitHub Actions; ❌ HTTP 429 from our Thai home IP |
-| [JIB](https://www.jib.co.th/) | GitHub Actions (headless Chromium + schema.org stock data) **and** the laptop browser | ✅ works on both (watched twice on purpose) |
+| [Sony Store TH](https://store.sony.co.th/collections/playstation) | Shopify JSON feed on GitHub Actions, every ~15s; the laptop guards the login | ✅ works on GitHub Actions; scripts from home get HTTP 429 (bot protection), real Chrome is fine |
+| [JIB](https://www.jib.co.th/) | the laptop browser (userscript) | ✅ real Chrome gets through; GitHub was blocked in runs of 6-7 checks |
 | [Powerbuy](https://www.powerbuy.co.th/th/category/game/game-console/playstation) | real Chrome tab on the laptop (userscript) | ✅ real Chrome gets through; headless Chromium is blocked |
 | [Banana IT](https://www.bnn.in.th/th/p/gaming-gear/console/playstation-0) | real Chrome tab on the laptop (userscript) | ✅ real Chrome gets through; blocks GitHub |
 | [dotlife](https://www.dotlife.store/) | real Chrome tab on the laptop (userscript, iStudio's product feed) | ✅ real Chrome gets through; headless Chromium is blocked |
@@ -15,8 +15,9 @@ Powerbuy, Banana and dotlife are the official PS5 retailers listed on
 [playstation.com/th-th/ps5/buy-now](https://www.playstation.com/th-th/ps5/buy-now/). They block cloud/datacenter IPs
 and automated browsers. The laptop watches dotlife.
 
-**Who watches what:** GitHub Actions = Sony Store TH + JIB. The laptop browser = Powerbuy + Banana IT + JIB + Dotlife.
-JIB is watched twice on purpose, so a JIB restock can ping twice. Every ping is labelled 💻 laptop or ☁️ GitHub.
+**Who watches what:** GitHub Actions = Sony Store TH. The laptop browser = Powerbuy + Banana IT + JIB + Dotlife + Makro PRO,
+plus a Sony Store **login guard** tab (it keeps you logged in and pings when Sony logs you out).
+Every ping is labelled 💻 laptop or ☁️ GitHub.
 The old Python laptop runner is retired. (`config.yaml` keeps every site `enabled: false`; GitHub picks its
 sites with `--site`, which ignores `enabled`.)
 
@@ -92,18 +93,18 @@ Restart=always
 WantedBy=multi-user.target
 ```
 
-## GitHub Actions: Sony Store TH + JIB
+## GitHub Actions: Sony Store TH
 
-`.github/workflows/watch.yml` runs every 5 minutes on GitHub and keeps checking **Sony Store TH and JIB**
-for 6 minutes per run (Sony ~every 30s, JIB ~every 60s). Runs overlap on purpose: the next one is already
+`.github/workflows/watch.yml` runs every 5 minutes on GitHub and keeps checking **Sony Store TH**
+for 6 minutes per run (~every 15s). Runs overlap on purpose: the next one is already
 checking before the previous one stops, so there is no blind gap between runs (a drop during the overlap may
-ping twice). Powerbuy/Banana/dotlife block GitHub's servers, so they are covered by the laptop browser watcher (Powerbuy, Banana IT, Dotlife).
+ping twice). Powerbuy/Banana/dotlife/JIB block GitHub's servers, so the laptop browser watcher covers them.
 
-JIB occasionally blocks a single run: each run gets a fresh GitHub server, and some of their IPs are on JIB's
-blocklist. The next run usually gets a clean IP, so the workflow passes `--warn-after 10`. Because runs
-overlap, each run continues the failure count of the run *two* back, so the JIB warning comes when two
-alternate runs are blocked (in a lasting block, about 10–15 min in). Sony gets ~12 checks per run, so one fully
-blocked Sony run is enough to warn. `--headful` doesn't help with this kind of block.
+Sony drops are short: on 2026-11-30 each one was gone within ~30s, and a sold-out console is removed from the
+store, so its link shows **Page Not Found**. Open the ping's **⚡ Buy now** link the moment it arrives.
+
+The workflow passes `--warn-after 10`; Sony gets ~24 checks per run, so one fully blocked Sony run is enough to
+warn. If "Sony Store TH: BLOCKED" starts showing in the run logs, raise `interval_seconds` in `config.yaml` again.
 
 1. Repo **Settings → Secrets and variables → Actions → New repository secret**: add `DISCORD_WEBHOOK_URL`
    and `DISCORD_USER_ID`.
@@ -124,7 +125,8 @@ To pause it: disable the cron-job.org job (or Actions → PS5 stock watch → �
 ## Laptop browser watcher
 
 Powerbuy, Banana IT and Dotlife block bots, but not a real Chrome tab. A small Tampermonkey script
-(`userscript/ps5watch.user.js`) watches Powerbuy, Banana IT, JIB and Dotlife from four Chrome tabs on the laptop.
+(`userscript/ps5watch.user.js`) watches Powerbuy, Banana IT, JIB, Dotlife and Makro PRO from Chrome tabs on the laptop,
+and a sixth tab guards the Sony Store login.
 It pings Discord, and Healthchecks.io warns you if a tab stops checking in.
 Setup steps and what the messages mean: [`userscript/README.md`](userscript/README.md).
 

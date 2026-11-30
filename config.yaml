@@ -27,10 +27,13 @@ sites:
   # 429 on the first request, 200 once at 15:07, then 429 again on the first request of a 20 s trial at 15:18.
   # The home IP is also the one used to check out by hand, so don't poll Sony from it while it's limited.
   # GitHub Actions still checks it, because --site ignores `enabled` (and uses interval_seconds below).
+  # Drops on 2026-11-30 lasted under ~30 s, so 30 s caught them late or missed them. Each check is two
+  # small JSON requests; GitHub was never blocked by Sony at 30 s. Watch the run logs for "Sony Store TH:
+  # BLOCKED" after a change here.
   - name: Sony Store TH      # tested
     type: shopify
     enabled: false
-    interval_seconds: 30
+    interval_seconds: 15
     urls:
       - https://store.sony.co.th/collections/playstation
       - https://store.sony.co.th/collections/console

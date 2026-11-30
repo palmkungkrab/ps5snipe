@@ -2,7 +2,7 @@ name: PS5 stock watch
 
 # cron-job.org starts a run every 5 minutes through the workflow_dispatch API. (GitHub's own
 # `schedule` trigger is not used: it fired about 1 run in 138.) Each run keeps checking for
-# RUN_SECONDS, so Sony is polled ~every 30s and JIB ~every 60s. 6 minutes > 5, so the next run is
+# RUN_SECONDS, so Sony is polled ~every 15s. 6 minutes > 5, so the next run is
 # already checking before this one stops: no blind gap (start-up takes 20-60 s).
 on:
   workflow_dispatch:        # cron-job.org, or the "Run workflow" button for a manual test
@@ -22,8 +22,9 @@ concurrency:
 env:
   RUN_SECONDS: "360"
   SOURCE_LABEL: "☁️ GitHub"   # shown in the in-stock ping so you can tell GitHub from the laptop
-  # Powerbuy / Banana / dotlife block GitHub's servers, so only these are checked here.
-  SITES: '--site "Sony Store TH" --site JIB'
+  # Sony only. Powerbuy / Banana / dotlife block GitHub's servers, and JIB does too in runs of 6-7 checks
+  # (HTTP 403); the laptop userscript watches all of those from real Chrome tabs.
+  SITES: '--site "Sony Store TH"'
 
 jobs:
   watch:
