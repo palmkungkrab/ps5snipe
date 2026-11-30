@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         PS5 watch (laptop)
 // @namespace    https://github.com/palmkungkrab/ps5snipe
-// @version      1.3.1
-// @description  Watches Powerbuy, Banana IT, JIB, Dotlife and Makro PRO for PS5 consoles from real Chrome tabs, and guards the Sony Store login
+// @version      1.4.0
+// @description  Watches Powerbuy, Banana IT, JIB, Dotlife and Makro PRO for PS5 consoles from real Chrome tabs, guards the Sony Store login, and can open Sony checkout by itself on a drop
 // @match        https://www.powerbuy.co.th/*
 // @match        https://www.bnn.in.th/*
 // @match        https://www.jib.co.th/*
@@ -12,6 +12,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
+// @grant        GM_openInTab
 // @connect      discord.com
 // @connect      discordapp.com
 // @connect      hc-ping.com
@@ -336,6 +337,8 @@ PS5W.BOX_CSS = `
 .box .ok { color:#86efac; }
 .box button.b { background:#2d2d2d; color:#eee; border:1px solid #444; border-radius:6px; padding:3px 8px; font:inherit; cursor:pointer; }
 .box label { display:block; color:#9ca3af; font-size:11px; }
+.box .chk { display:flex; gap:6px; align-items:center; color:#eee; margin:2px 0 6px; }
+.box .chk input { width:auto; margin:0; }
 .box input { width:100%; box-sizing:border-box; background:#1f1f1f; border:1px solid #444; color:#eee; border-radius:6px; padding:4px 6px; font:inherit; margin:2px 0 6px; }
 .box .hint { color:#9ca3af; font-size:11px; margin:6px 0 8px; }
 .box .errs { color:#fca5a5; font-size:11px; margin:0 0 6px; }
@@ -383,6 +386,7 @@ PS5W.renderBox = function renderBox(view) {
 <label>Your Discord user ID (for the @mention)</label><input name="userId" value="${esc(s.userId)}" placeholder="1234567890…">
 <label>Healthchecks ping key (one key; checks named powerbuy, banana-it, jib, dotlife, makro)</label><input name="hcKey" value="${esc(s.hcKey)}" placeholder="abc123…">
 <label>This computer's name in pings (optional; empty = laptop)</label><input name="device" value="${esc(s.device)}" placeholder="laptop">
+<label class="chk"><input type="checkbox" name="autoCheckout"${s.autoCheckout ? ' checked' : ''}> Open Sony checkout by itself on a drop (this computer)</label>
 <div class="ft"><span>Shared by all store tabs</span><span><button class="b" data-act="test">Test ping</button> <button class="b" data-act="save">Save</button></span></div></div>`;
   }
   const time = view.lastCheck ? clock(view.lastCheck) : '';
@@ -1321,7 +1325,7 @@ PS5W.runTestCheckout = async function runTestCheckout(env, store) {
 
 // ---------------------------------------------------------------- browser
 // Thin layer over the core: storage, timers, the shadow-root box, GM requests. Checked live (not by Node tests).
-/* global GM_getValue, GM_setValue, GM_xmlhttpRequest */
+/* global GM_getValue, GM_setValue, GM_xmlhttpRequest, GM_openInTab */
 function bootstrap() {
   const store = PS5W.storeForHost(location.host);
   if (!store) return;
@@ -1402,7 +1406,50 @@ function bootstrap() {
     });
   }
 
+  // Timer for the stock loop. A hidden tab slows main-thread timers to ~1 minute, but a worker's timers keep
+  // their pace. If workers are blocked, fall back to setTimeout and say so (slowTimer shows in the guard box).
+  let slowTimer = false;
+  let worker = null;
+  let nextTimerId = 0;
+  const timerCallbacks = new Map();
+  try {
+    const src = "onmessage = (e) => setTimeout(() => postMessage(e.data.id), e.data.ms);";
+    worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+    worker.onmessage = (e) => {
+      const fn = timerCallbacks.get(e.data);
+      timerCallbacks.delete(e.data);
+      if (fn) fn();
+    };
+    worker.onerror = () => {
+      worker = null;
+      slowTimer = true;
+      // Timers already handed to the dead worker would never fire: run them on the main thread instead.
+      const pending = [...timerCallbacks.values()];
+      timerCallbacks.clear();
+      pending.forEach((fn) => setTimeout(fn, 1000));
+    };
+  } catch (e) {
+    worker = null;
+    slowTimer = true;
+  }
+  function after(ms, fn) {
+    if (!worker) {
+      setTimeout(fn, ms);
+      return;
+    }
+    nextTimerId += 1;
+    timerCallbacks.set(nextTimerId, fn);
+    try { worker.postMessage({ id: nextTimerId, ms }); } catch (e) {
+      timerCallbacks.delete(nextTimerId);
+      worker = null;
+      slowTimer = true;
+      setTimeout(fn, ms);
+    }
+  }
+
   const env = {
+    get slowTimer() { return slowTimer; },
+    openTab: (url) => GM_openInTab(url, { active: true, insert: true, setParent: true }),
     fetchText: async (url, init) => {
       // A stalled request becomes a network error after 30 s instead of hanging the loop.
       // init goes last and overrides the defaults: the Dotlife feed must send no cookies (it refuses them).
@@ -1444,7 +1491,7 @@ function bootstrap() {
     },
     render: (view) => {
       if (left) return;
-      document.title = view.guard ? PS5W.guardTitle(view.login) : PS5W.tabTitle(view.mode, store.name);
+      document.title = view.guard ? PS5W.guardTitle(view.login, view.stock) : PS5W.tabTitle(view.mode, store.name);
       if (view.mode === 'setup') {
         editing = true;
         draw(view);
@@ -1511,10 +1558,33 @@ function bootstrap() {
     }
   }
 
+  // Sony stock loop (guard tab only). The core reads the switch on every round, so ticking Save takes effect
+  // within one round. The flag is cleared when the loop stops, so a later start() restarts it.
+  let stockRunning = false;
+  async function stockTick() {
+    if (!holding || left) {
+      stockRunning = false;
+      return;
+    }
+    let r;
+    try {
+      r = await PS5W.runStock(env, store);
+    } catch (e) {
+      r = { delayMs: PS5W.STOCK_MS }; // never let the loop die
+    }
+    after((r && r.delayMs) || PS5W.STOCK_MS, stockTick);
+  }
+  function startStock() {
+    if (stockRunning || !store.guard) return;
+    stockRunning = true;
+    after(3000, stockTick);
+  }
+
   // First check: at once on a fresh tab, otherwise a normal gap after the last check started (block reload included).
   function start() {
     if (running || !holding) return;
     running = true;
+    if (store.guard) startStock();
     const delay = store.guard ? PS5W.GUARD_SETTLE_MS : PS5W.firstDelayMs(readJson(() => sessionStorage, LAST_CHECK_KEY, undefined), Date.now(), Math.random());
     if (delay <= 0) {
       tick();
@@ -1555,7 +1625,8 @@ function bootstrap() {
   // Save: show the errors, or store the settings and make sure the loop runs.
   function saveForm() {
     const value = (name) => { const el = root.querySelector(`input[name="${name}"]`); return el ? el.value : ''; };
-    const { settings, errors } = PS5W.cleanSettings({ webhook: value('webhook'), userId: value('userId'), hcKey: value('hcKey'), device: value('device') });
+    const box = root.querySelector('input[name="autoCheckout"]');
+    const { settings, errors } = PS5W.cleanSettings({ webhook: value('webhook'), userId: value('userId'), hcKey: value('hcKey'), device: value('device'), autoCheckout: !!(box && box.checked) });
     if (errors.length) {
       draw(setupView(settings, errors));
       return false;
@@ -1577,7 +1648,8 @@ function bootstrap() {
       // From the form, Test saves first, so a test only ever uses stored, valid settings.
       if (editing && !saveForm()) return;
       PS5W.sendTest(env, store);
-    } else if (act === 'settings') {
+    } else if (act === 'testcheckout') PS5W.runTestCheckout(env, store);
+    else if (act === 'settings') {
       editing = true;
       draw(setupView(PS5W.cleanSettings(readSettings()).settings, []));
     } else if (act === 'shrink' || act === 'expand') {

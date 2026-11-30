@@ -100,6 +100,25 @@ logs you out of the shop too (best guess from the shop's scripts, 2026-11-30).
 - Those "logged in for …" times tell us whether reloading keeps you logged in. If logouts still come at the same
   times, Sony has a fixed login limit and the ping is the useful part.
 
+## Sony auto-checkout (main PC)
+
+On a Sony drop, consoles are gone in under 30 seconds. With this switch on, the Sony guard tab checks Sony's stock
+about every 20 seconds. When a PS5 console is in stock, it opens Sony checkout in a new tab for you, and Discord
+gets a ping. Disc Edition goes first, then Digital, then Pro.
+
+- Turn it on **only on the main PC** (the one you buy with): in the guard tab, **Settings**, tick
+  **Open Sony checkout by itself on a drop (this computer)**, then **Save**. Leave it off on the laptop.
+  It starts within about 20 seconds, no reload needed.
+- It only opens the page. It never pays, fills anything in, or clicks anything. The console is **not reserved**
+  until you pay, so be quick.
+- It opens checkout once per drop. It won't open a second tab for the same stock.
+- **Test checkout** (button in the guard box) opens checkout for a game, to see that it works. Close that tab and
+  **don't pay**.
+- If Sony's stock check keeps failing, Discord says it is **paused**. When checks work again, Discord says
+  **working again**.
+- If the box says `(slow timer)`, Chrome is slowing this tab down. Add `store.sony.co.th` to
+  **Always keep these sites active**.
+
 ### On a second PC (guard only)
 
 If you might buy from another PC (for example the main PC), its Chrome has its own Sony login. Guard it too:

@@ -17,6 +17,7 @@ and automated browsers. The laptop watches dotlife.
 
 **Who watches what:** GitHub Actions = Sony Store TH. The laptop browser = Powerbuy + Banana IT + JIB + Dotlife + Makro PRO,
 plus a Sony Store **login guard** tab (it keeps you logged in and pings when Sony logs you out).
+On the main PC, an optional switch opens Sony checkout by itself when a console is in stock (see userscript/README.md, Sony auto-checkout).
 Every ping is labelled 💻 laptop or ☁️ GitHub.
 The old Python laptop runner is retired. (`config.yaml` keeps every site `enabled: false`; GitHub picks its
 sites with `--site`, which ignores `enabled`.)

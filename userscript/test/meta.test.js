@@ -29,6 +29,7 @@ test('metadata block has the required lines', () => {
   has('@grant GM_getValue');
   has('@grant GM_setValue');
   has('@grant GM_xmlhttpRequest');
+  has('@grant GM_openInTab');
   has('@connect discord.com');
   has('@connect discordapp.com');
   has('@connect hc-ping.com');
@@ -78,11 +79,27 @@ test('the Sony tab runs the login guard, reloads only when its round asks, and w
   assert.match(text, /store\.guard \? await PS5W\.runGuard\(env, store\) : await PS5W\.runCheck\(env, store\)/);
   assert.match(text, /if \(r\.reload\) loopTimer = setTimeout\(\(\) => env\.reload\(\), r\.delayMs\);/);
   assert.match(text, /store\.guard \? PS5W\.GUARD_SETTLE_MS : PS5W\.firstDelayMs\(/);
-  assert.match(text, /document\.title = view\.guard \? PS5W\.guardTitle\(view\.login\) : PS5W\.tabTitle\(view\.mode, store\.name\);/);
+  assert.match(text, /document\.title = view\.guard \? PS5W\.guardTitle\(view\.login, view\.stock\) : PS5W\.tabTitle\(view\.mode, store\.name\);/);
 });
 
 test('the browser sets the ping label from this browser\'s settings, on start and on save', () => {
   const sets = text.match(/PS5W\.LABEL = PS5W\.labelFor\(/g) || [];
   assert.ok(sets.length >= 2, 'label set at start and after Save');
   assert.match(text, /device: value\('device'\)/);
+});
+
+test('Sony auto-checkout is wired: version, grant, stock loop, switch, worker timer, test button', () => {
+  assert.ok(metaLines().includes('@version 1.4.0'));
+  assert.match(text, /\/\* global [^*]*GM_openInTab/);
+  assert.match(text, /GM_openInTab\(url, \{ active: true, insert: true, setParent: true \}\)/);
+  assert.match(text, /if \(store\.guard\) startStock\(\);/);
+  assert.match(text, /PS5W\.runStock\(env, store\)/);
+  assert.match(text, /!holding \|\| left/);
+  assert.match(text, /name="autoCheckout"/);
+  assert.ok(text.includes('Open Sony checkout by itself on a drop (this computer)'));
+  assert.match(text, /autoCheckout: [^,}]*\.checked/);
+  assert.match(text, /act === 'testcheckout'\) PS5W\.runTestCheckout\(env, store\)/);
+  assert.match(text, /new Blob\(/);
+  assert.match(text, /slowTimer/);
+  assert.match(text, /\.chk input/);
 });
