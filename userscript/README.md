@@ -100,6 +100,17 @@ logs you out of the shop too (best guess from the shop's scripts, 2026-11-30).
 - Those "logged in for …" times tell us whether reloading keeps you logged in. If logouts still come at the same
   times, Sony has a fixed login limit and the ping is the useful part.
 
+### On a second PC (guard only)
+
+If you might buy from another PC (for example the main PC), its Chrome has its own Sony login. Guard it too:
+
+1. Install Tampermonkey and this script there (section 2).
+2. Open **only** the Sony Store login guard bookmark there. Don't open the five store watcher bookmarks:
+   the laptop already watches those, and two copies would ping twice.
+3. Paste the same settings (section 4), and set **This computer's name** to something like `main PC`.
+   That PC's pings then say **💻 main PC** instead of 💻 laptop.
+4. Log in to Sony Store in that Chrome, and add `store.sony.co.th` to **Always keep these sites active**.
+
 ## Makro PRO note
 
 Makro lists in-stock items first and shows only 20 per page. Sold-out consoles fall off that page,

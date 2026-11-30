@@ -80,3 +80,9 @@ test('the Sony tab runs the login guard, reloads only when its round asks, and w
   assert.match(text, /store\.guard \? PS5W\.GUARD_SETTLE_MS : PS5W\.firstDelayMs\(/);
   assert.match(text, /document\.title = view\.guard \? PS5W\.guardTitle\(view\.login\) : PS5W\.tabTitle\(view\.mode, store\.name\);/);
 });
+
+test('the browser sets the ping label from this browser\'s settings, on start and on save', () => {
+  const sets = text.match(/PS5W\.LABEL = PS5W\.labelFor\(/g) || [];
+  assert.ok(sets.length >= 2, 'label set at start and after Save');
+  assert.match(text, /device: value\('device'\)/);
+});

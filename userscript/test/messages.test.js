@@ -78,7 +78,7 @@ test('hcUrl', () => assert.equal(PS5W.hcUrl('k1', 'powerbuy'), 'https://hc-ping.
 test('cleanSettings accepts good values and trims', () => {
   const r = PS5W.cleanSettings({ webhook: `  ${FAKE_HOOK}\n`, userId: ` ${FAKE_ID}\n`, hcKey: '\nabcd1234_-X ' });
   assert.deepEqual(r.errors, []);
-  assert.deepEqual(r.settings, { webhook: FAKE_HOOK, userId: FAKE_ID, hcKey: 'abcd1234_-X' });
+  assert.deepEqual(r.settings, { webhook: FAKE_HOOK, userId: FAKE_ID, hcKey: 'abcd1234_-X', device: '' });
 });
 
 test('cleanSettings accepts discordapp.com webhooks', () => {
@@ -94,4 +94,19 @@ test('cleanSettings reports each bad or missing field', () => {
   assert.equal(r.settings.userId, '123');
   assert.deepEqual(PS5W.cleanSettings({ webhook: FAKE_HOOK, userId: FAKE_ID, hcKey: 'abcd1234 x' }).errors, ['Healthchecks ping key']);
   assert.deepEqual(PS5W.cleanSettings({ webhook: FAKE_HOOK, userId: '1234567890123456789012', hcKey: 'abcd1234' }).errors, ['Discord user ID']);
+});
+
+// A second PC (the main PC) runs the same script for its own Sony login guard; its pings must say which PC.
+test('device name: optional, cleaned, never an error, and labels the pings', () => {
+  const good = { webhook: FAKE_HOOK, userId: FAKE_ID, hcKey: 'abcd1234' };
+  assert.equal(PS5W.cleanSettings({ ...good, device: '  main   PC \n' }).settings.device, 'main PC');
+  assert.deepEqual(PS5W.cleanSettings({ ...good, device: '<@everyone> **x**' }).errors, []);
+  assert.equal(PS5W.cleanSettings({ ...good, device: '<@everyone> **x**' }).settings.device, 'everyone x');
+  assert.equal(PS5W.cleanSettings({ ...good, device: 'คอมหลัก' }).settings.device, 'คอมหลัก');
+  assert.equal(PS5W.cleanSettings({ ...good, device: 'a'.repeat(40) }).settings.device.length, 24);
+  assert.equal(PS5W.labelFor({ device: 'main PC' }), '💻 main PC');
+  assert.equal(PS5W.labelFor({ device: '' }), '💻 laptop');
+  assert.equal(PS5W.labelFor(undefined), '💻 laptop');
+  const form = PS5W.renderBox({ mode: 'setup', storeName: 'Sony Store', settings: { ...good, device: 'main PC' }, errors: [] });
+  assert.match(form, /<input name="device" value="main PC"/);
 });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PS5 watch (laptop)
 // @namespace    https://github.com/palmkungkrab/ps5snipe
-// @version      1.3.0
+// @version      1.3.1
 // @description  Watches Powerbuy, Banana IT, JIB, Dotlife and Makro PRO for PS5 consoles from real Chrome tabs, and guards the Sony Store login
 // @match        https://www.powerbuy.co.th/*
 // @match        https://www.bnn.in.th/*
@@ -221,7 +221,13 @@ PS5W.isWatcherLocation = function isWatcherLocation(loc, store) {
 
 // ---------------------------------------------------------------- messages
 // Payloads mirror ps5snipe/notify.py (Discord.in_stock / info).
-PS5W.LABEL = '💻 laptop';
+PS5W.LABEL = '💻 laptop'; // the browser layer swaps in this browser's own name (settings), e.g. '💻 main PC'
+
+// Optional settings.device names this computer in pings; empty means the laptop.
+PS5W.labelFor = function labelFor(settings) {
+  const device = settings && settings.device ? settings.device : '';
+  return `💻 ${device || 'laptop'}`;
+};
 
 PS5W.buildInStock = function buildInStock(product, storeName, userId) {
   return {
@@ -289,6 +295,8 @@ PS5W.cleanSettings = function cleanSettings(raw) {
     webhook: String(r.webhook == null ? '' : r.webhook).trim(),
     userId: String(r.userId == null ? '' : r.userId).trim(),
     hcKey: String(r.hcKey == null ? '' : r.hcKey).trim(),
+    // Letters (any language), digits, spaces and - _ only: it goes into Discord messages, so no mentions or markdown.
+    device: String(r.device == null ? '' : r.device).replace(/[^\p{L}\p{M}\p{N} _-]/gu, ' ').split(/\s+/).filter(Boolean).join(' ').slice(0, 24).trim(),
   };
   const errors = [];
   if (!/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(settings.webhook)) errors.push('Discord webhook link');
@@ -373,6 +381,7 @@ PS5W.renderBox = function renderBox(view) {
 <label>Discord webhook link</label><input name="webhook" value="${esc(s.webhook)}" placeholder="https://discord.com/api/webhooks/…">
 <label>Your Discord user ID (for the @mention)</label><input name="userId" value="${esc(s.userId)}" placeholder="1234567890…">
 <label>Healthchecks ping key (one key; checks named powerbuy, banana-it, jib, dotlife, makro)</label><input name="hcKey" value="${esc(s.hcKey)}" placeholder="abc123…">
+<label>This computer's name in pings (optional; empty = laptop)</label><input name="device" value="${esc(s.device)}" placeholder="laptop">
 <div class="ft"><span>Shared by all store tabs</span><span><button class="b" data-act="test">Test ping</button> <button class="b" data-act="save">Save</button></span></div></div>`;
   }
   const time = view.lastCheck ? clock(view.lastCheck) : '';
@@ -1120,6 +1129,7 @@ function bootstrap() {
   const write = (fn) => { try { fn(); } catch (e) { /* storage blocked or full: keep watching */ } };
   const readJson = (getStorage, key, fallback) => read(() => JSON.parse(getStorage().getItem(key)), fallback);
   const readSettings = () => read(() => GM_getValue('settings', null), null);
+  PS5W.LABEL = PS5W.labelFor(PS5W.cleanSettings(readSettings()).settings);
   const tabId = read(() => {
     let id = sessionStorage.getItem('ps5watch-tab-id');
     if (!id) {
@@ -1339,12 +1349,13 @@ function bootstrap() {
   // Save: show the errors, or store the settings and make sure the loop runs.
   function saveForm() {
     const value = (name) => { const el = root.querySelector(`input[name="${name}"]`); return el ? el.value : ''; };
-    const { settings, errors } = PS5W.cleanSettings({ webhook: value('webhook'), userId: value('userId'), hcKey: value('hcKey') });
+    const { settings, errors } = PS5W.cleanSettings({ webhook: value('webhook'), userId: value('userId'), hcKey: value('hcKey'), device: value('device') });
     if (errors.length) {
       draw(setupView(settings, errors));
       return false;
     }
     write(() => GM_setValue('settings', settings));
+    PS5W.LABEL = PS5W.labelFor(settings);
     editing = false;
     draw(lastWatch || waitingView());
     start();
