@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         PS5 watch (laptop)
 // @namespace    https://github.com/palmkungkrab/ps5snipe
-// @version      1.4.0
+// @version      1.5.0
 // @description  Watches Powerbuy, Banana IT, JIB, Dotlife and Makro PRO for PS5 consoles from real Chrome tabs, guards the Sony Store login, and can open Sony checkout by itself on a drop
 // @match        https://www.powerbuy.co.th/*
 // @match        https://www.bnn.in.th/*
@@ -13,6 +13,7 @@
 // @grant        GM_setValue
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
+// @grant        unsafeWindow
 // @connect      discord.com
 // @connect      discordapp.com
 // @connect      hc-ping.com
@@ -1039,15 +1040,62 @@ PS5W.duration = function duration(ms) {
   return `${Math.floor(mins / 60)} h ${mins % 60} min`;
 };
 
-PS5W.buildLoggedOut = function buildLoggedOut(userId, inForMs) {
+// stale: the shop still shows you logged in, but Sony's account (MySony) login behind it expired. Checkout then says
+// "too many redirects" or "session expired" until you log out and log in again (2026-12-01).
+PS5W.buildLoggedOut = function buildLoggedOut(userId, inForMs, stale = false) {
   const lasted = inForMs == null ? '' : `You were logged in for ${PS5W.duration(inForMs)}. `;
   const store = PS5W.STORES.sony;
+  const link = `https://${store.host}${store.searchPath}`;
+  if (stale) {
+    return {
+      content: `<@${userId}> 🔑 **Sony account login expired** ${PS5W.LABEL}\n${lasted}`
+        + `The shop still shows you logged in, but checkout won't work. **Log out of Sony Store and log in again now**: ${link}`,
+      allowed_mentions: { users: [userId] },
+    };
+  }
   return {
     content: `<@${userId}> 🔑 **Sony Store logged you out** ${PS5W.LABEL}\n${lasted}`
-      + `Log in again now, so you can add to cart when the next drop comes: https://${store.host}${store.searchPath}`,
+      + `Log in again now, so you can add to cart when the next drop comes: ${link}`,
     allowed_mentions: { users: [userId] },
   };
 };
+
+// Sony's own account check (the shop calls it on account pages): a display name means the MySony login is alive.
+PS5W.parseAccount = function parseAccount(data, err) {
+  if (err) {
+    const code = err.statusCode || err.status;
+    if (code === 401 || code === 403 || /unauthori[sz]ed/i.test(String(err && err.message))) return { state: 'out' };
+    return { state: 'unknown', why: String(err && err.message ? err.message : err) };
+  }
+  if (data && typeof data === 'object') return data.displayName ? { state: 'in' } : { state: 'out' };
+  return { state: 'unknown', why: 'no reply' };
+};
+
+// The shop page decides, except that a dead account login behind a logged-in shop counts as logged out (stale).
+PS5W.combineLogin = function combineLogin(shop, account) {
+  if (shop.state === 'in' && account && account.state === 'out') {
+    return { state: 'out', stale: true, why: 'Sony account (MySony) login expired' };
+  }
+  return shop;
+};
+
+PS5W.ACCOUNT_TIMEOUT_MS = 15000; // a hung account check must never stall the guard loop
+
+// env.checkAccount, never throwing and never taking longer than ACCOUNT_TIMEOUT_MS (then unknown).
+async function checkAccountSafely(env) {
+  let timer;
+  const timeout = new Promise((resolve) => {
+    timer = setTimeout(() => resolve({ state: 'unknown', why: 'Sony account check timed out' }), PS5W.ACCOUNT_TIMEOUT_MS);
+  });
+  const call = Promise.resolve()
+    .then(() => env.checkAccount())
+    .catch((e) => ({ state: 'unknown', why: String(e && e.message ? e.message : e) }));
+  try {
+    return await Promise.race([call, timeout]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 PS5W.buildLoggedInAgain = function buildLoggedInAgain() {
   return { content: `✅ Logged in to Sony Store again ${PS5W.LABEL}`, allowed_mentions: { parse: [] } };
@@ -1082,7 +1130,14 @@ function guardLogin(view) {
   const esc = PS5W.escapeHtml;
   const checked = view.lastCheck ? ` · checked ${clock(view.lastCheck)}` : '';
   if (view.login === 'in') {
-    return `<div class="st">🟢 Logged in since ${clock(view.since)}${checked}<br>This tab reloads about every 10 min to keep you logged in.</div>`;
+    let acct = '';
+    if (view.account === 'in') acct = ' · Sony account ✓';
+    else if (view.account === 'unknown') acct = `<br>⚠️ Sony account check unavailable (${esc(view.accountWhy || 'unknown')}).`;
+    return `<div class="st">🟢 Logged in since ${clock(view.since)}${checked}${acct}<br>This tab reloads about every 10 min to keep you logged in.</div>`;
+  }
+  if (view.login === 'out' && view.stale) {
+    return '<div class="st warn">⚠️ Your Sony account login expired: checkout won\'t work.<br>'
+      + 'Log out of Sony Store and log in again. This tab looks every minute.</div>';
   }
   if (view.login === 'out') {
     const since = Number.isFinite(view.since) ? ` (since ${clock(view.since)})` : '';
@@ -1114,10 +1169,22 @@ PS5W.runGuard = async function runGuard(env, store) {
     login = { state: 'unknown', why: `${e && e.network ? 'network error' : 'check failed'}: ${e && e.message ? e.message : e}` };
   }
   const stored = env.getItems(PS5W.GUARD_KEY);
-  const step = PS5W.guardStep(stored && typeof stored === 'object' ? stored : null, login, now);
-  if (step.record) env.setItems(PS5W.GUARD_KEY, step.record);
+  const prev = stored && typeof stored === 'object' ? stored : null;
+  let account = null;
+  if (login.state === 'in' && env.checkAccount) {
+    account = await checkAccountSafely(env);
+    // After an "account login expired" ping, a check that can't tell must not count as "logged in again".
+    if (account.state === 'unknown' && prev && prev.state === 'out' && prev.stale === true) {
+      login = { state: 'unknown', why: account.why || 'Sony account check unavailable' };
+    } else {
+      login = PS5W.combineLogin(login, account);
+    }
+  }
+  const step = PS5W.guardStep(prev, login, now);
+  const record = step.record && login.state === 'out' ? { ...step.record, stale: login.stale === true } : step.record;
+  if (record) env.setItems(PS5W.GUARD_KEY, record);
   if (step.alert) {
-    const payload = step.alert === 'out' ? PS5W.buildLoggedOut(settings.userId, step.inForMs) : PS5W.buildLoggedInAgain();
+    const payload = step.alert === 'out' ? PS5W.buildLoggedOut(settings.userId, step.inForMs, login.stale === true) : PS5W.buildLoggedInAgain();
     mem.discordOk = await settled(() => env.postDiscord(payload));
   }
   show(env, mem, {
@@ -1126,6 +1193,9 @@ PS5W.runGuard = async function runGuard(env, store) {
     storeName: store.name,
     login: login.state,
     why: login.why,
+    stale: login.stale === true,
+    account: account ? account.state : null,
+    accountWhy: account ? account.why : undefined,
     since: step.record ? step.record.since : null,
     lastCheck: now,
     stock: mem.stock || null,
@@ -1139,13 +1209,17 @@ PS5W.runGuard = async function runGuard(env, store) {
 };
 
 // ---------------------------------------------------------------- sony auto-checkout
-// The guard tab checks Sony's Shopify feeds and opens the checkout page when a console drops. It never pays or clicks.
+// The guard tab checks Sony's Shopify feeds and, when a console drops, opens its product page with #ps5buy; that tab
+// presses Sony's own Buy Now. A cart permalink (/cart/<id>:1) lands on "Your session is expired" (2026-12-01).
+// It never pays.
 PS5W.STOCK_MS = 20000;
 PS5W.STOCK_JITTER_MS = 2000;
 PS5W.STOCK_FAIL1_MS = 120000; // after one failed check
 PS5W.STOCK_FAIL_MS = 300000; // after two or more
 PS5W.STOCK_REOPEN_MS = 180000; // the same variant never opens twice within 3 minutes
 PS5W.STOCK_KEY = 'sony-stock';
+PS5W.BUY_HASH = '#ps5buy';
+PS5W.BUY_WAIT_MS = 15000; // how long a #ps5buy page waits for the Buy Now button before asking Palm to press it
 PS5W.SONY_FEEDS = [
   '/collections/playstation/products.json?limit=250&page=1',
   '/collections/console/products.json?limit=250&page=1',
@@ -1187,7 +1261,7 @@ PS5W.parseSonyFeed = function parseSonyFeed(status, text, origin) {
       console: PS5W.isConsole(title),
       model: PS5W.sonyModel(title, handle),
       url: `${origin}/products/${handle}`,
-      buyUrl: `${origin}/cart/${v.id}:1`,
+      buyUrl: `${origin}/products/${handle}${PS5W.BUY_HASH}`,
     });
   }
   return { ok: true, items };
@@ -1237,11 +1311,15 @@ PS5W.stockDelay = function stockDelay(fails, random) {
 
 const TAB_FAILED_LINE = "Couldn't open the tab by itself: tap the link below.";
 
-PS5W.buildCheckoutOpen = function buildCheckoutOpen(userId, item, loggedOut, tabFailed = false) {
-  const out = loggedOut ? '\nYou look logged out: log in on the checkout page.' : '';
+PS5W.buildCheckoutOpen = function buildCheckoutOpen(userId, item, loggedOut, tabFailed = false, stale = false) {
+  let out = '';
+  if (stale) out = '\nYour Sony account login expired: log out of Sony Store and log in again, then press Buy Now.';
+  else if (loggedOut) out = '\nYou look logged out: log in on the checkout page.';
   const fail = tabFailed ? `\n${TAB_FAILED_LINE}` : '';
+  const pressing = tabFailed ? '' : 'the new tab is pressing Buy Now for you. ';
   return {
-    content: `<@${userId}> 🛒 **Sony checkout is open on ${PS5W.LABEL}**: go pay now, it isn't yours until you pay.\n${item.title} · ฿${item.price}${out}${fail}\n${item.buyUrl}`,
+    content: `<@${userId}> 🛒 **Sony checkout is opening on ${PS5W.LABEL}**: ${pressing}`
+      + `Go pay now, it isn't yours until you pay.\n${item.title} · ฿${item.price}${out}${fail}\n${item.buyUrl}`,
     allowed_mentions: { users: [userId] },
   };
 };
@@ -1263,7 +1341,8 @@ PS5W.buildStockResumed = function buildStockResumed() {
 PS5W.buildTestCheckout = function buildTestCheckout(userId, item, tabFailed = false) {
   const fail = tabFailed ? `\n${TAB_FAILED_LINE}` : '';
   return {
-    content: `<@${userId}> 🧪 **Test: Sony checkout opened on ${PS5W.LABEL}** for "${item.title}". It is not a console: close that tab, don't pay.${fail}`,
+    content: `<@${userId}> 🧪 **Test: opened "${item.title}" on ${PS5W.LABEL}**: it presses Buy Now by itself. `
+      + `It is not a console: close the checkout tab, don't pay.${fail}`,
     allowed_mentions: { users: [userId] },
   };
 };
@@ -1307,7 +1386,8 @@ PS5W.runStock = async function runStock(env, store) {
     try { env.openTab(step.open.buyUrl); } catch (e) { tabOk = false; }
     const login = env.getItems(PS5W.GUARD_KEY);
     const loggedOut = !!login && typeof login === 'object' && login.state === 'out';
-    mem.discordOk = await settled(() => env.postDiscord(PS5W.buildCheckoutOpen(settings.userId, step.open, loggedOut, !tabOk)));
+    const stale = loggedOut && login.stale === true;
+    mem.discordOk = await settled(() => env.postDiscord(PS5W.buildCheckoutOpen(settings.userId, step.open, loggedOut, !tabOk, stale)));
     mem.opened = { openedAt: now, openedTitle: step.open.title };
   }
   if (step.alert) {
@@ -1341,9 +1421,24 @@ PS5W.runTestCheckout = async function runTestCheckout(env, store) {
   return tabOk;
 };
 
+// The Buy Now button to press, as an index into buttons ({ cls, text, disabled, inCartForm }), or -1.
+// Sony's Buy Now is Shopify's unbranded payment button; a branded one (Shop Pay etc.) is a different flow.
+PS5W.pickBuyNow = function pickBuyNow(buttons) {
+  const usable = (b) => b && !b.disabled;
+  const unbranded = buttons.findIndex((b) => usable(b) && b.inCartForm && /shopify-payment-button__button--unbranded/.test(b.cls || ''));
+  if (unbranded !== -1) return unbranded;
+  return buttons.findIndex((b) => usable(b) && b.inCartForm && /^buy\s*now$/i.test(squashSpaces(b.text)));
+};
+
+// Sony's sign-in bounce returns to the page without #ps5watch. A tab that was the guard (sessionStorage role) and is
+// back on the guard page gets the hash back, so it keeps guarding.
+PS5W.shouldRestoreGuard = function shouldRestoreGuard(loc, store, role) {
+  return !!store.guard && role === 'guard' && loc.hash === '' && loc.pathname === new URL(PS5W.watchUrl(store)).pathname;
+};
+
 // ---------------------------------------------------------------- browser
 // Thin layer over the core: storage, timers, the shadow-root box, GM requests. Checked live (not by Node tests).
-/* global GM_getValue, GM_setValue, GM_xmlhttpRequest, GM_openInTab */
+/* global GM_getValue, GM_setValue, GM_xmlhttpRequest, GM_openInTab, unsafeWindow */
 function bootstrap() {
   const store = PS5W.storeForHost(location.host);
   if (!store) return;
@@ -1378,15 +1473,62 @@ function bootstrap() {
 
   // Any other tab of the store (shopping, checkout): never checks, never reloads, never touches the title.
   const what = store.guard ? 'Sony login guard' : 'PS5 watch';
+  const busyText = `${what} already running in another tab`;
   const showOtherPill = () => pill(lockNow() === 'other' ? `${what} running in another tab` : `${what}: no ${store.guard ? 'guard' : 'watcher'} tab open`);
   const asNonWatcher = () => {
     showOtherPill();
     setInterval(showOtherPill, OTHER_RETRY_MS);
   };
   const onWatchPage = () => PS5W.isWatcherLocation(location, store);
+  const ROLE_KEY = 'ps5watch-role';
+  if (PS5W.shouldRestoreGuard(location, store, read(() => sessionStorage.getItem(ROLE_KEY), ''))) {
+    write(() => history.replaceState(history.state, '', `${location.pathname}${location.search}#ps5watch`));
+  }
+  if (store.guard && !onWatchPage() && location.pathname !== new URL(PS5W.watchUrl(store)).pathname) {
+    write(() => sessionStorage.removeItem(ROLE_KEY)); // used for shopping now: never turns back into the guard
+  }
   if (!onWatchPage()) {
-    asNonWatcher();
+    if (store.guard && location.hash === PS5W.BUY_HASH && location.pathname.startsWith('/products/')) pressBuyNow();
+    else asNonWatcher();
     return;
+  }
+  if (store.guard) write(() => sessionStorage.setItem(ROLE_KEY, 'guard'));
+
+  // A product page opened by auto-checkout (or Test checkout): press Sony's own Buy Now once, only with the switch on.
+  function pressBuyNow() {
+    const { settings, errors } = PS5W.cleanSettings(readSettings());
+    if (errors.length || !settings.autoCheckout) {
+      asNonWatcher();
+      return;
+    }
+    const DONE_KEY = 'ps5watch-bought';
+    if (read(() => sessionStorage.getItem(DONE_KEY), '') === location.pathname) {
+      pill('🛒 Buy Now was already pressed on this page');
+      return;
+    }
+    pill('🛒 Waiting for Sony\'s Buy Now button…');
+    const started = Date.now();
+    const attempt = () => {
+      const els = [...document.querySelectorAll('button, input[type="submit"]')];
+      const i = PS5W.pickBuyNow(els.map((b) => ({
+        cls: String(b.className || ''),
+        text: b.innerText || b.value || '',
+        disabled: !!b.disabled,
+        inCartForm: !!(b.closest && b.closest('form[action*="/cart/add"]')),
+      })));
+      if (i !== -1) {
+        write(() => sessionStorage.setItem(DONE_KEY, location.pathname));
+        pill('🛒 Pressing Buy Now… finish checkout and pay');
+        els[i].click();
+        return;
+      }
+      if (Date.now() - started > PS5W.BUY_WAIT_MS) {
+        pill('🛒 Buy Now didn\'t show up: reload this tab to try again, or press it yourself');
+        return;
+      }
+      setTimeout(attempt, 250);
+    };
+    attempt();
   }
 
   const LAST_CHECK_KEY = 'ps5watch-last-check'; // start time of the last check; survives the block reload
@@ -1470,6 +1612,20 @@ function bootstrap() {
   const env = {
     get slowTimer() { return slowTimer; },
     openTab: (url) => GM_openInTab(url, { active: true, insert: true, setParent: true }),
+    // Sony's own display-name call (storeshf.js checkUserLogin), run in the page: it carries Sony's account token.
+    checkAccount: async () => {
+      const w = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
+      if (!store.guard || typeof w.callAPIWithGWXToken !== 'function' || !w.theme || !w.theme.gwx_open_my_sony_url) {
+        return { state: 'unknown', why: 'Sony account check not on this page' };
+      }
+      const country = String(w.country || 'th').toLowerCase();
+      try {
+        const data = await w.callAPIWithGWXToken(`${country}/displayname?_=${Date.now()}&appId=SEA_SSO`, 'GET', null, {}, w.theme.gwx_open_my_sony_url);
+        return PS5W.parseAccount(data, null);
+      } catch (e) {
+        return PS5W.parseAccount(null, e);
+      }
+    },
     fetchText: async (url, init) => {
       // A stalled request becomes a network error after 30 s instead of hanging the loop.
       // init goes last and overrides the defaults: the Dotlife feed must send no cookies (it refuses them).
@@ -1526,7 +1682,7 @@ function bootstrap() {
     holding = false;
     running = false;
     clearInterval(heartbeat);
-    pill('PS5 watch already watching in another tab');
+    pill(busyText);
     setTimeout(claim, OTHER_RETRY_MS);
   }
 
@@ -1631,7 +1787,7 @@ function bootstrap() {
       return;
     }
     if (lockNow() !== 'mine') {
-      pill('PS5 watch already watching in another tab');
+      pill(busyText);
       setTimeout(claim, OTHER_RETRY_MS);
       return;
     }

@@ -78,3 +78,21 @@ still has to pay first.
 - Tests: Node tests for the pure parts (feed → candidates, model rank, once-per-drop step, back-off step, messages).
   Live check on the main PC: switch on, confirm the box line, confirm a Test-checkout button opens a cart permalink
   for an in-stock non-console item. That item is never bought; Palm closes the tab.
+
+## Revision 2026-12-01 (live test findings, Palm: "do it all as you see fit")
+- **Cart permalinks don't work on Sony.** `/cart/<id>:1` lands on Sony checkout with "Your session is expired".
+  This happens even right after a fresh login: tested on the main PC and the laptop.
+  Sony's own **Buy Now** (`.shopify-payment-button__button--unbranded`) gives a clean checkout, including when a
+  script presses it (laptop).
+- **Auto-checkout now opens `/products/<handle>#ps5buy`.** On that page the script presses Buy Now once, and only
+  when the switch is on. If no button shows up within 15 s, the tab says "Press Buy Now yourself".
+  GitHub pings drop the ⚡ Buy now link and give the product page instead (commit a4b76a6).
+- **The MySony account login can expire while the shop login still shows in.** Checkout then fails with "too many
+  redirects", and a logout plus login fixes it.
+  - The guard now also calls Sony's own `callAPIWithGWXToken('<country>/displayname?…&appId=SEA_SSO')`, through
+    `unsafeWindow`.
+  - No display name, or a 401/403, means stale. The guard then sends the ping "Sony account login expired: log out
+    and log in again".
+  - If the account check can't run, the shop's answer stands.
+- **Sony's sign-in bounce returns without `#ps5watch`.** A tab that was the guard (sessionStorage role) and is back
+  on the guard page gets the hash back.

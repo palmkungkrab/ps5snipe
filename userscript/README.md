@@ -87,35 +87,40 @@ new link here (and into `.env`).
 
 ## Sony Store login guard
 
-GitHub watches Sony's stock. This tab only keeps you **logged in**, so you can add to cart the moment a drop comes.
-Sony logs you out often. Its login (MySony) sits on top of the shop's own login, and losing the MySony session
-logs you out of the shop too (best guess from the shop's scripts, 2026-11-30).
+GitHub watches Sony's stock. This tab keeps you **logged in**, so you can check out the moment a drop comes.
+Sony has two logins: the shop's own, and your Sony account (MySony) behind it. The account login can expire while
+the shop still shows you logged in. Checkout then says **"too many redirects"** or **"Your session is expired"**
+(seen 2026-11-30). Logging out of Sony Store and logging in again fixes it. The guard also asks Sony whether
+the account login is alive: the box says **Sony account ✓** when it is.
 
 - Use this tab in the Chrome you buy with, and log in to Sony Store there.
 - While you're logged in, the tab reloads itself about every 10 minutes.
 - If Sony logs you out, Discord gets an `@mention`: **🔑 Sony Store logged you out**, with how long the login lasted.
   Log in again in any Sony tab. The guard looks every minute and says **✅ Logged in to Sony Store again**.
-- Logging in from the guard tab itself sends you back without `#ps5watch`, so that tab stops guarding.
-  Log in from another tab, or reopen the bookmark afterwards.
+- If only the account login expired, the ping says **🔑 Sony account login expired**. **Log out** of Sony Store
+  (person icon at the top), then **log in again**.
+- Sony's login pages send the tab back without `#ps5watch`. The guard tab puts it back by itself and keeps guarding.
 - Those "logged in for …" times tell us whether reloading keeps you logged in. If logouts still come at the same
   times, Sony has a fixed login limit and the ping is the useful part.
 
 ## Sony auto-checkout (main PC)
 
 On a Sony drop, consoles are gone in under 30 seconds. With this switch on, the Sony guard tab checks Sony's stock
-about every 20 seconds. When a PS5 console is in stock, it opens Sony checkout in a new tab for you, and Discord
-gets a ping. Disc Edition goes first, then Digital, then Pro.
+about every 20 seconds. When a PS5 console is in stock, it opens the console's page in a new tab and presses Sony's
+own **Buy Now** there, which takes you to checkout. Discord gets a ping. Disc Edition goes first, then Digital, then Pro.
+(A shortcut checkout link doesn't work on Sony: it says "Your session is expired". Only Sony's Buy Now does.)
 
 - Turn it on **only on the main PC** (the one you buy with): in the guard tab, **Settings**, tick
   **Open Sony checkout by itself on a drop (this computer)**, then **Save**. Leave it off on the laptop.
   It starts within about 20 seconds, no reload needed.
-- It only opens the page. It never pays, fills anything in, or clicks anything. The console is **not reserved**
-  until you pay, so be quick.
+- It only presses Buy Now. It never pays or fills anything in. The console is **not reserved** until you pay, so be
+  quick. If the Buy Now button doesn't show up within 15 seconds, the tab tells you to reload it or press Buy Now
+  yourself.
 - It opens checkout once per drop. It won't open a second tab for the same stock.
-- **Test checkout** (button in the guard box) opens checkout for a game, to see that it works. The button shows once
-  the switch is on and the first stock check has run (about 20 seconds after Save). Close that tab and **don't pay**.
-  Then open https://store.sony.co.th/cart and remove the game if it is still in the cart, so it can't end up in a
-  real console checkout.
+- **Test checkout** (button in the guard box) opens a game's page and presses Buy Now, to see that it works. The
+  button shows once the switch is on and the first stock check has run (about 20 seconds after Save). Checkout
+  should open **without** "Your session is expired". Close that tab and **don't pay**. Then open
+  https://store.sony.co.th/cart and remove anything test-related, so it can't end up in a real console checkout.
 - If Sony's stock check keeps failing, Discord says it is **paused**. When checks work again, Discord says
   **working again**.
 - `(slow timer)` means the fast background timer couldn't start. While this tab is hidden Chrome then checks only

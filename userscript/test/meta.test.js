@@ -30,6 +30,7 @@ test('metadata block has the required lines', () => {
   has('@grant GM_setValue');
   has('@grant GM_xmlhttpRequest');
   has('@grant GM_openInTab');
+  has('@grant unsafeWindow');
   has('@connect discord.com');
   has('@connect discordapp.com');
   has('@connect hc-ping.com');
@@ -52,7 +53,7 @@ test('status box shadow root is closed and never read back (settings form holds 
 
 test('non-watcher pills are passive, so they never cover a checkout button', () => {
   assert.match(text, /const pill = \(text\) => paint\(PS5W\.renderBox\(\{[^}]*passive: true[^}]*\}\)\);/);
-  const pillCalls = text.match(/\bpill\('[^']*'\)/g) || [];
+  const pillCalls = text.match(/\bpill\((?:'[^']*'|busyText)\)/g) || [];
   assert.ok(pillCalls.length >= 2, 'already-watching pills go through pill()');
   assert.match(text, /const showOtherPill = \(\) => pill\(/);
 });
@@ -89,7 +90,7 @@ test('the browser sets the ping label from this browser\'s settings, on start an
 });
 
 test('Sony auto-checkout is wired: version, grant, stock loop, switch, worker timer, test button', () => {
-  assert.ok(metaLines().includes('@version 1.4.0'));
+  assert.ok(metaLines().includes('@version 1.5.0'));
   assert.match(text, /\/\* global [^*]*GM_openInTab/);
   assert.match(text, /GM_openInTab\(url, \{ active: true, insert: true, setParent: true \}\)/);
   assert.match(text, /if \(store\.guard\) startStock\(\);/);
@@ -106,4 +107,21 @@ test('Sony auto-checkout is wired: version, grant, stock loop, switch, worker ti
 
 test('the blob worker timer is created only for the guard (Sony) tab', () => {
   assert.match(text, /if \(store\.guard\) \{\s*try \{\s*const src = /);
+});
+
+test('Sony checkout goes through Buy Now; the guard checks the account login and survives the sign-in bounce', () => {
+  // A product page opened with #ps5buy presses Sony's own Buy Now (switch on only), once per page.
+  assert.match(text, /location\.hash === PS5W\.BUY_HASH/);
+  assert.match(text, /location\.pathname\.startsWith\('\/products\/'\)/);
+  assert.match(text, /PS5W\.pickBuyNow\(/);
+  assert.match(text, /settings\.autoCheckout/);
+  // The guard asks Sony's own display-name check, through the page's function.
+  assert.match(text, /checkAccount: async \(\) =>/);
+  assert.match(text, /callAPIWithGWXToken/);
+  assert.match(text, /\/\* global [^*]*unsafeWindow/);
+  // Sony's sign-in bounce comes back without #ps5watch: a tab that was the guard puts it back.
+  assert.match(text, /PS5W\.shouldRestoreGuard\(location, store, /);
+  assert.match(text, /history\.replaceState\(/);
+  // The busy pill names the guard on Sony, not "PS5 watch".
+  assert.match(text, /const busyText = /);
 });

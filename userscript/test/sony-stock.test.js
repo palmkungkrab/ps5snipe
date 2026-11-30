@@ -19,7 +19,7 @@ const GAME = 'PlayStation®5 God of War™ Ragnarök (ECAS-00026E)';
 
 const item = (id, model, over = {}) => ({
   variantId: String(id), title: `t${id}`, handle: `h${id}`, price: '15990.00', console: true, model,
-  url: `${ORIGIN}/products/h${id}`, buyUrl: `${ORIGIN}/cart/${id}:1`, ...over,
+  url: `${ORIGIN}/products/h${id}`, buyUrl: `${ORIGIN}/products/h${id}#ps5buy`, ...over,
 });
 
 test('sonyModel ranks by title, code and handle; Pro beats the B01 code', () => {
@@ -56,7 +56,7 @@ test('parseSonyFeed: keeps only buyable products, one item each, with buy links'
   assert.equal(r.items.length, 2);
   assert.deepEqual(r.items[0], {
     variantId: '222', title: DISC, handle: 'ps5-console-e-disc-edition', price: '15990.00', console: true, model: 'disc',
-    url: `${ORIGIN}/products/ps5-console-e-disc-edition`, buyUrl: `${ORIGIN}/cart/222:1`,
+    url: `${ORIGIN}/products/ps5-console-e-disc-edition`, buyUrl: `${ORIGIN}/products/ps5-console-e-disc-edition#ps5buy`,
   });
   assert.equal(r.items[1].console, false);
   assert.equal(r.items[1].variantId, '444');
@@ -201,12 +201,12 @@ test('checkout open message: label, title, price, link; logged-out line only whe
   assert.ok(a.content.includes(PS5W.LABEL));
   assert.ok(a.content.includes(DISC));
   assert.ok(a.content.includes('฿15990.00'));
-  assert.ok(a.content.includes(`${ORIGIN}/cart/222:1`));
+  assert.ok(a.content.includes(`${ORIGIN}/products/h222#ps5buy`));
   assert.ok(!a.content.includes('logged out'));
   assert.deepEqual(a.allowed_mentions, { users: [USER] });
   const b = PS5W.buildCheckoutOpen(USER, it, true);
   assert.ok(b.content.includes('You look logged out: log in on the checkout page.'));
-  assert.ok(b.content.endsWith(`\n${ORIGIN}/cart/222:1`));
+  assert.ok(b.content.endsWith(`\n${ORIGIN}/products/h222#ps5buy`));
 });
 
 test('paused, resumed and test messages', () => {
@@ -218,7 +218,7 @@ test('paused, resumed and test messages', () => {
   assert.ok(r.content.includes('working again'));
   assert.deepEqual(r.allowed_mentions, { parse: [] });
   const t = PS5W.buildTestCheckout(USER, item(444, 'other', { title: GAME, console: false }));
-  assert.ok(t.content.includes(`for "${GAME}"`));
+  assert.ok(t.content.includes(`opened "${GAME}"`));
   assert.ok(t.content.includes("don't pay"));
   assert.deepEqual(t.allowed_mentions, { users: [USER] });
 });
@@ -287,9 +287,9 @@ test('runStock: a drop opens the disc once and posts once; later rounds and a re
   assert.equal(r.delayMs, PS5W.STOCK_MS);
   assert.deepEqual(env.calls.fetch, PS5W.SONY_FEEDS.map((p) => ORIGIN + p));
   assert.deepEqual(env.calls.init[0], { headers: { Accept: 'application/json' } });
-  assert.deepEqual(env.calls.open, [`${ORIGIN}/cart/3:1`]);
+  assert.deepEqual(env.calls.open, [`${ORIGIN}/products/ps5-disc#ps5buy`]);
   assert.equal(env.calls.post.length, 1);
-  assert.match(env.calls.post[0].content, /Sony checkout is open/);
+  assert.match(env.calls.post[0].content, /Sony checkout is opening/);
   await PS5W.runStock(env, SONY);
   assert.equal(env.calls.open.length, 1);
   assert.equal(env.calls.post.length, 1);
@@ -365,7 +365,7 @@ test('runTestCheckout: opens a non-console and posts the test message', async ()
   env.page = () => ({ status: 200, text: DROP });
   assert.equal(await PS5W.runTestCheckout(env, SONY), true);
   assert.deepEqual(env.calls.fetch, [FEED1]);
-  assert.deepEqual(env.calls.open, [`${ORIGIN}/cart/1:1`]);
+  assert.deepEqual(env.calls.open, [`${ORIGIN}/products/god-of-war#ps5buy`]);
   assert.match(env.calls.post[0].content, /Test/);
 });
 
@@ -413,8 +413,8 @@ test('runStock: openTab throws, the drop is still posted with the tap-the-link l
   assert.equal(env.calls.post.length, 1);
   const c = env.calls.post[0].content;
   assert.match(c, /Couldn't open the tab by itself: tap the link below./);
-  assert.ok(c.includes(`${ORIGIN}/cart/3:1`));
-  assert.ok(c.indexOf("Couldn't open") < c.indexOf(`${ORIGIN}/cart/3:1`));
+  assert.ok(c.includes(`${ORIGIN}/products/ps5-disc#ps5buy`));
+  assert.ok(c.indexOf("Couldn't open") < c.indexOf(`${ORIGIN}/products/ps5-disc#ps5buy`));
   await PS5W.runStock(env, SONY);
   assert.equal(env.calls.post.length, 1);
 });
