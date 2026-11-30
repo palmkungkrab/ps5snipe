@@ -102,7 +102,9 @@ checking before the previous one stops, so there is no blind gap between runs (a
 ping twice). Powerbuy/Banana/dotlife/JIB block GitHub's servers, so the laptop browser watcher covers them.
 
 Sony drops are short: on 2026-11-30 each one was gone within ~30s, and a sold-out console is removed from the
-store, so its link shows **Page Not Found**. Open the ping's **⚡ Buy now** link the moment it arrives.
+store, so its link shows **Page Not Found**. Open the ping's product link the moment it arrives and press Sony's
+own **Buy Now**. Don't use a `/cart/<id>:1` shortcut link: Sony's checkout answers it with "Your session is expired"
+(tested 2026-11-30). If checkout says "too many redirects", log out of Sony Store and log in again.
 
 The workflow passes `--warn-after 10`; Sony gets ~24 checks per run, so one fully blocked Sony run is enough to
 warn. If "Sony Store TH: BLOCKED" starts showing in the run logs, raise `interval_seconds` in `config.yaml` again.

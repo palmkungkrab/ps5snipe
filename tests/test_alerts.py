@@ -104,15 +104,10 @@ def test_run_keeps_browser_products_missing_from_listing(tmp_path, monkeypatch):
     assert State(str(tmp_path / "s.json")).items[DISC]["available"] is True
 
 
-# ------------------------------------------------------------ one-tap buy link
-def test_shopify_buy_link_adds_first_buyable_variant_to_cart():
-    site = {"name": "Sony", "urls": ["https://shop.test/collections/console"]}
-    got = {p.url: p for p in shopify_checker.check(site, Matcher(), FakeShopifySession([DISC_IN, DIGITAL_OUT]))}
-    assert got[DISC].buy_url == "https://shop.test/cart/222:1"
-    assert got[DIGITAL].buy_url is None  # sold out: nothing to buy
-
-
-def test_in_stock_ping_carries_buy_link(monkeypatch):
+# ------------------------------------------------------------ no cart permalink
+# Sony's checkout says "Your session is expired" for a Shopify cart permalink (/cart/<id>:1), even when freshly
+# logged in (tested 2026-11-30); only Sony's own Buy Now / Checkout route works. So the ping links the product page.
+def test_shopify_ping_links_the_product_page_not_a_cart_permalink(monkeypatch):
     posted = []
 
     def fake_post(url, json, timeout):
@@ -120,14 +115,14 @@ def test_in_stock_ping_carries_buy_link(monkeypatch):
         return FakeResponse({})
 
     monkeypatch.setattr(notify.requests, "post", fake_post)
-    d = notify.Discord("https://discord.test/webhook", "42")
+    site = {"name": "Sony", "urls": ["https://shop.test/collections/console"]}
+    got = {p.url: p for p in shopify_checker.check(site, Matcher(), FakeShopifySession([DISC_IN, DIGITAL_OUT]))}
+    notify.Discord("https://discord.test/webhook", "42").in_stock(got[DISC])
 
-    d.in_stock(Product("Sony", "PS5 Disc", DISC, True, buy_url="https://shop.test/cart/222:1"))
-    d.in_stock(Product("JIB", "PS5", "https://jib.test/ps5", True))
-
-    assert "https://shop.test/cart/222:1" in posted[0]["content"]
-    assert "Buy now" in posted[0]["content"]
-    assert "Buy now" not in posted[1]["content"]  # no link when the store can't do one-tap checkout
+    content = posted[0]["content"]
+    assert DISC in content
+    assert "/cart/" not in content
+    assert "Buy now" not in content
 
 
 def test_in_stock_headline_carries_source_label(monkeypatch):
