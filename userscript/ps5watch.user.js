@@ -982,6 +982,7 @@ PS5W.sendTest = async function sendTest(env, store) {
 // Text of the shrunk box.
 PS5W.pillText = function pillText(view) {
   if (view.guard && view.mode !== 'setup') {
+    if (view.stock && view.stock.openedAt) return '🛒 CHECKOUT OPEN · Sony';
     if (view.login === 'in') return `🟢 Sony login · ${clock(view.lastCheck).slice(0, 5)}`;
     if (view.login === 'out') return '⚠️ Logged out · Sony';
     if (view.login === 'unknown') return '⚠️ Sony login ?';
@@ -1048,14 +1049,32 @@ PS5W.buildLoggedInAgain = function buildLoggedInAgain() {
   return { content: `✅ Logged in to Sony Store again ${PS5W.LABEL}`, allowed_mentions: { parse: [] } };
 };
 
-PS5W.guardTitle = function guardTitle(login) {
+PS5W.guardTitle = function guardTitle(login, stock) {
+  if (stock && stock.openedAt) return '🛒 CHECKOUT OPEN · Sony';
   if (login === 'in') return '🟢 Sony login OK';
   if (login === 'out') return '⚠️ Logged out · Sony Store';
   if (login === 'unknown') return '⚠️ Sony login ?';
   return '🔑 Sony login guard';
 };
 
+function stockLine(stock) {
+  const esc = PS5W.escapeHtml;
+  if (!stock) return '';
+  if (stock.openedAt) {
+    return `<div class="st stock">🛒 Checkout opened for ${esc(stock.openedTitle || 'a console')} at ${clock(stock.openedAt)}. Go pay in the new tab.</div>`;
+  }
+  if (stock.failing) {
+    return `<div class="st warn">🛒 Auto-checkout paused: stock check failing (${esc(stock.why || 'unknown')}). Retrying in a few min.</div>`;
+  }
+  const slow = stock.slowTimer ? ' (slow timer)' : '';
+  return `<div class="st">🛒 Auto-checkout on · stock checked ${clock(stock.lastCheck)}${slow}</div>`;
+}
+
 function guardStatus(view) {
+  return guardLogin(view) + stockLine(view.stock);
+}
+
+function guardLogin(view) {
   const esc = PS5W.escapeHtml;
   const checked = view.lastCheck ? ` · checked ${clock(view.lastCheck)}` : '';
   if (view.login === 'in') {
@@ -1074,7 +1093,7 @@ function guardStatus(view) {
 PS5W.renderGuardBox = function renderGuardBox(view) {
   const hd = '<div class="hd"><span>🔑 Sony login guard</span><button class="x" title="Shrink" data-act="shrink">✕</button></div>';
   return `<div class="box">${hd}${guardStatus(view)}
-<div class="ft"><span${view.discordOk ? ' class="ok"' : ''}>Discord ${view.discordOk ? '✓' : '✗'}</span><span><button class="b" data-act="test">Test ping</button> <button class="b" data-act="settings">Settings</button></span></div></div>`;
+<div class="ft"><span${view.discordOk ? ' class="ok"' : ''}>Discord ${view.discordOk ? '✓' : '✗'}</span><span><button class="b" data-act="test">Test ping</button> ${view.stock ? '<button class="b" data-act="testcheckout">Test checkout</button> ' : ''}<button class="b" data-act="settings">Settings</button></span></div></div>`;
 };
 
 // One guard round. Returns { delayMs, reload } (reload: the next step reloads the tab), or null without settings.
@@ -1105,6 +1124,7 @@ PS5W.runGuard = async function runGuard(env, store) {
     why: login.why,
     since: step.record ? step.record.since : null,
     lastCheck: now,
+    stock: mem.stock || null,
     discordOk: mem.discordOk,
   });
   if (login.state === 'in') {
@@ -1228,6 +1248,75 @@ PS5W.buildTestCheckout = function buildTestCheckout(userId, item) {
     content: `<@${userId}> 🧪 **Test: Sony checkout opened on ${PS5W.LABEL}** for "${item.title}". It is not a console: close that tab, don't pay.`,
     allowed_mentions: { users: [userId] },
   };
+};
+
+// Both feeds, in order. The first failure wins; items merge by variantId (first one seen keeps its place).
+async function fetchSonyFeeds(env, store, only) {
+  const origin = `https://${store.host}`;
+  const byId = new Map();
+  const paths = only ? PS5W.SONY_FEEDS.slice(0, 1) : PS5W.SONY_FEEDS;
+  for (const path of paths) {
+    let r;
+    try {
+      const page = await fetchPage(env, origin + path, { headers: { Accept: 'application/json' } });
+      r = PS5W.parseSonyFeed(page.status, page.text, origin);
+    } catch (e) {
+      r = { ok: false, why: `${e && e.network ? 'network error' : 'check failed'}: ${e && e.message ? e.message : e}` };
+    }
+    if (!r.ok) return r;
+    for (const i of r.items) if (!byId.has(i.variantId)) byId.set(i.variantId, i);
+  }
+  return { ok: true, items: [...byId.values()] };
+}
+
+// One stock round. Returns { delayMs, off? }; off means the switch is off or the settings are unusable (nothing was requested).
+PS5W.runStock = async function runStock(env, store) {
+  const mem = memoryOf(env);
+  const { settings, errors } = PS5W.cleanSettings(env.settings());
+  if (errors.length || !settings.autoCheckout) {
+    mem.stock = null;
+    return { delayMs: PS5W.STOCK_MS, off: true };
+  }
+  const now = env.now();
+  const result = await fetchSonyFeeds(env, store, false);
+  const prev = env.getItems(PS5W.STOCK_KEY);
+  const step = PS5W.stockStep(prev, result, now);
+  env.setItems(PS5W.STOCK_KEY, step.record);
+  if (step.open) {
+    env.openTab(step.open.buyUrl);
+    const login = env.getItems(PS5W.GUARD_KEY);
+    const loggedOut = !!login && typeof login === 'object' && login.state === 'out';
+    mem.discordOk = await settled(() => env.postDiscord(PS5W.buildCheckoutOpen(settings.userId, step.open, loggedOut)));
+    mem.opened = { openedAt: now, openedTitle: step.open.title };
+  }
+  if (step.alert) {
+    const payload = step.alert === 'paused' ? PS5W.buildStockPaused(settings.userId, result.why) : PS5W.buildStockResumed();
+    mem.discordOk = await settled(() => env.postDiscord(payload));
+  }
+  const old = mem.stock || {};
+  mem.stock = {
+    lastCheck: now,
+    failing: step.record.fails > 0,
+    why: result.ok ? undefined : result.why,
+    openedAt: mem.opened ? mem.opened.openedAt : old.openedAt,
+    openedTitle: mem.opened ? mem.opened.openedTitle : old.openedTitle,
+    slowTimer: env.slowTimer === true,
+  };
+  if (mem.view && mem.view.guard) show(env, mem, { ...mem.view, stock: mem.stock, discordOk: mem.discordOk });
+  return { delayMs: PS5W.stockDelay(step.record.fails, env.random()) };
+};
+
+// The Test checkout button: opens the first game (not a console) from the first feed, to rehearse the real thing.
+PS5W.runTestCheckout = async function runTestCheckout(env, store) {
+  const { settings, errors } = PS5W.cleanSettings(env.settings());
+  if (errors.length || !settings.autoCheckout) return false;
+  const result = await fetchSonyFeeds(env, store, true);
+  if (!result.ok) return false;
+  const game = result.items.find((i) => !i.console);
+  if (!game) return false;
+  env.openTab(game.buyUrl);
+  await settled(() => env.postDiscord(PS5W.buildTestCheckout(settings.userId, game)));
+  return true;
 };
 
 // ---------------------------------------------------------------- browser

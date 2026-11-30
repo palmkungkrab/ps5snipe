@@ -200,3 +200,177 @@ test('cleanSettings: autoCheckout is true only for boolean true, never an error'
   assert.equal(PS5W.cleanSettings(GOOD).settings.autoCheckout, false);
   assert.deepEqual(PS5W.cleanSettings({ ...GOOD, autoCheckout: 'on' }).errors, []);
 });
+
+// ---- rounds and the guard box
+const SONY = PS5W.STORES.sony;
+const FEED1 = `${ORIGIN}${PS5W.SONY_FEEDS[0]}`;
+function fakeEnv(over = {}) {
+  const calls = { fetch: [], init: [], post: [], render: [], open: [] };
+  const state = { items: {}, settings: GOOD, postOk: true, now: 1700000000000, ...over };
+  const env = {
+    calls,
+    state,
+    slowTimer: false,
+    page: () => ({ status: 200, text: feed([]) }),
+    fetchText: async (url, init) => { calls.fetch.push(url); calls.init.push(init); return env.page(url); },
+    sleep: async () => {},
+    now: () => state.now,
+    random: () => 0.5,
+    getItems: (slug) => state.items[slug],
+    setItems: (slug, items) => { state.items[slug] = items; },
+    settings: () => state.settings,
+    postDiscord: async (payload) => { calls.post.push(payload); return state.postOk; },
+    render: (view) => { calls.render.push(view); },
+    openTab: (url) => calls.open.push(url),
+  };
+  return env;
+}
+const DROP = feed([
+  prod(GAME, 'god-of-war', [variant(1, '1990.00', true)]),
+  prod(DIGITAL, 'ps5-digital', [variant(2, '15990.00', true)]),
+  prod(DISC, 'ps5-disc', [variant(3, '17990.00', true)]),
+]);
+const withSwitch = (env) => { env.state.settings = { ...GOOD, autoCheckout: true }; return env; };
+
+test('runStock: switch off makes no request and no post', async () => {
+  const env = fakeEnv();
+  env.page = () => ({ status: 200, text: DROP });
+  const r = await PS5W.runStock(env, SONY);
+  assert.deepEqual(r, { delayMs: PS5W.STOCK_MS, off: true });
+  assert.equal(env.calls.fetch.length, 0);
+  assert.equal(env.calls.post.length, 0);
+  assert.equal(env.calls.open.length, 0);
+});
+
+test('runStock: invalid settings behave as off and render nothing', async () => {
+  const env = withSwitch(fakeEnv());
+  env.state.settings = { autoCheckout: true };
+  const r = await PS5W.runStock(env, SONY);
+  assert.equal(r.off, true);
+  assert.equal(env.calls.fetch.length, 0);
+  assert.equal(env.calls.render.length, 0);
+});
+
+test('runStock: a drop opens the disc once and posts once; later rounds and a reload open nothing', async () => {
+  const env = withSwitch(fakeEnv());
+  env.page = () => ({ status: 200, text: DROP });
+  const r = await PS5W.runStock(env, SONY);
+  assert.equal(r.delayMs, PS5W.STOCK_MS);
+  assert.deepEqual(env.calls.fetch, PS5W.SONY_FEEDS.map((p) => ORIGIN + p));
+  assert.deepEqual(env.calls.init[0], { headers: { Accept: 'application/json' } });
+  assert.deepEqual(env.calls.open, [`${ORIGIN}/cart/3:1`]);
+  assert.equal(env.calls.post.length, 1);
+  assert.match(env.calls.post[0].content, /Sony checkout is open/);
+  await PS5W.runStock(env, SONY);
+  assert.equal(env.calls.open.length, 1);
+  assert.equal(env.calls.post.length, 1);
+  const fresh = withSwitch(fakeEnv({ items: env.state.items }));
+  fresh.page = () => ({ status: 200, text: DROP });
+  await PS5W.runStock(fresh, SONY);
+  assert.equal(fresh.calls.open.length, 0);
+  assert.equal(fresh.calls.post.length, 0);
+});
+
+test('runStock: logged out (stored sony-login) adds the logged-out line', async () => {
+  const env = withSwitch(fakeEnv({ items: { 'sony-login': { state: 'out', since: 1 } } }));
+  env.page = () => ({ status: 200, text: DROP });
+  await PS5W.runStock(env, SONY);
+  assert.match(env.calls.post[0].content, /logged out/);
+  const env2 = withSwitch(fakeEnv({ items: { 'sony-login': { state: 'in', since: 1 } } }));
+  env2.page = () => ({ status: 200, text: DROP });
+  await PS5W.runStock(env2, SONY);
+  assert.doesNotMatch(env2.calls.post[0].content, /logged out/);
+});
+
+test('runStock: 429 twice backs off and pauses, then a good round resumes', async () => {
+  const env = withSwitch(fakeEnv());
+  env.page = () => ({ status: 429, text: '' });
+  let r = await PS5W.runStock(env, SONY);
+  assert.equal(r.delayMs, 120000);
+  assert.equal(env.calls.post.length, 0);
+  r = await PS5W.runStock(env, SONY);
+  assert.equal(r.delayMs, 300000);
+  assert.equal(env.calls.post.length, 1);
+  assert.match(env.calls.post[0].content, /failing/);
+  assert.match(env.calls.post[0].content, /HTTP 429/);
+  env.page = () => ({ status: 200, text: feed([]) });
+  r = await PS5W.runStock(env, SONY);
+  assert.equal(r.delayMs, PS5W.STOCK_MS);
+  assert.equal(env.calls.post.length, 2);
+  assert.match(env.calls.post[1].content, /working again/);
+});
+
+test('runStock: a network error counts as a failure', async () => {
+  const env = withSwitch(fakeEnv());
+  env.fetchText = async () => { throw new Error('boom'); };
+  const r = await PS5W.runStock(env, SONY);
+  assert.equal(r.delayMs, 120000);
+  assert.equal(env.state.items['sony-stock'].fails, 1);
+});
+
+test('runStock: keeps its status in memory and re-renders the guard view with it', async () => {
+  const g = withSwitch(fakeEnv());
+  g.page = (url) => (url.includes('/products.json')
+    ? { status: 200, text: DROP } : { status: 200, text: '<script>isLoggedIn: Boolean(7)</script>' });
+  const stockOnly = withSwitch(fakeEnv());
+  stockOnly.page = g.page;
+  await PS5W.runStock(stockOnly, SONY);
+  assert.equal(stockOnly.calls.render.length, 0, 'no guard view yet, so nothing to re-render');
+  await PS5W.runGuard(g, SONY);
+  await PS5W.runStock(g, SONY);
+  const v = g.calls.render[g.calls.render.length - 1];
+  assert.equal(v.guard, true);
+  assert.equal(v.stock.failing, false);
+  assert.equal(v.stock.openedTitle, DISC);
+  assert.equal(v.stock.openedAt, g.state.now);
+  assert.equal(v.stock.slowTimer, false);
+  await PS5W.runGuard(g, SONY);
+  assert.equal(g.calls.render[g.calls.render.length - 1].stock.openedTitle, DISC, 'guard render keeps the stock line');
+  g.state.now += 1000;
+  await PS5W.runStock(g, SONY);
+  assert.equal(g.calls.render[g.calls.render.length - 1].stock.openedAt, g.state.now - 1000, 'openedAt carries over');
+});
+
+test('runTestCheckout: opens a non-console and posts the test message', async () => {
+  const env = withSwitch(fakeEnv());
+  env.page = () => ({ status: 200, text: DROP });
+  assert.equal(await PS5W.runTestCheckout(env, SONY), true);
+  assert.deepEqual(env.calls.fetch, [FEED1]);
+  assert.deepEqual(env.calls.open, [`${ORIGIN}/cart/1:1`]);
+  assert.match(env.calls.post[0].content, /Test/);
+});
+
+test('runTestCheckout: false and nothing opens when off, failing, or no games', async () => {
+  const off = fakeEnv();
+  off.page = () => ({ status: 200, text: DROP });
+  assert.equal(await PS5W.runTestCheckout(off, SONY), false);
+  assert.equal(off.calls.open.length, 0);
+  const bad = withSwitch(fakeEnv());
+  bad.page = () => ({ status: 500, text: '' });
+  assert.equal(await PS5W.runTestCheckout(bad, SONY), false);
+  const none = withSwitch(fakeEnv());
+  none.page = () => ({ status: 200, text: feed([prod(DISC, 'ps5-disc', [variant(3, '1', true)])]) });
+  assert.equal(await PS5W.runTestCheckout(none, SONY), false);
+  assert.equal(bad.calls.open.length + none.calls.open.length, 0);
+  assert.equal(none.calls.post.length, 0);
+});
+
+test('guard box: stock lines, test button and titles', () => {
+  const base = { guard: true, mode: 'ok', login: 'in', since: 1700000000000, lastCheck: 1700000000000, discordOk: true };
+  const none = PS5W.renderGuardBox({ ...base, stock: null });
+  assert.doesNotMatch(none, /Auto-checkout|Checkout opened|testcheckout/);
+  const okBox = PS5W.renderGuardBox({ ...base, stock: { lastCheck: 1700000000000, failing: false } });
+  assert.match(okBox, /🛒 Auto-checkout on · stock checked \d\d:\d\d:\d\d/);
+  assert.doesNotMatch(okBox, /slow timer/);
+  assert.match(okBox, /data-act="testcheckout">Test checkout<\/button>/);
+  assert.match(PS5W.renderGuardBox({ ...base, stock: { lastCheck: 1, failing: false, slowTimer: true } }), /\(slow timer\)/);
+  const bad = PS5W.renderGuardBox({ ...base, stock: { failing: true, why: 'HTTP <429>' } });
+  assert.match(bad, /class="st warn">🛒 Auto-checkout paused: stock check failing \(HTTP &lt;429&gt;\)\. Retrying in a few min\./);
+  const opened = PS5W.renderGuardBox({ ...base, stock: { failing: false, openedAt: 1700000000000, openedTitle: 'A <b>' } });
+  assert.match(opened, /class="st stock">🛒 Checkout opened for A &lt;b&gt; at \d\d:\d\d:\d\d\. Go pay in the new tab\./);
+  assert.equal(PS5W.guardTitle('in', { openedAt: 1 }), '🛒 CHECKOUT OPEN · Sony');
+  assert.equal(PS5W.guardTitle('in'), '🟢 Sony login OK');
+  assert.equal(PS5W.guardTitle('in', { lastCheck: 1 }), '🟢 Sony login OK');
+  assert.equal(PS5W.pillText({ ...base, stock: { openedAt: 1 } }), '🛒 CHECKOUT OPEN · Sony');
+  assert.match(PS5W.pillText({ ...base, stock: null }), /Sony login/);
+});
