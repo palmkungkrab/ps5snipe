@@ -112,12 +112,15 @@ gets a ping. Disc Edition goes first, then Digital, then Pro.
 - It only opens the page. It never pays, fills anything in, or clicks anything. The console is **not reserved**
   until you pay, so be quick.
 - It opens checkout once per drop. It won't open a second tab for the same stock.
-- **Test checkout** (button in the guard box) opens checkout for a game, to see that it works. Close that tab and
-  **don't pay**.
+- **Test checkout** (button in the guard box) opens checkout for a game, to see that it works. The button shows once
+  the switch is on and the first stock check has run (about 20 seconds after Save). Close that tab and **don't pay**.
+  Then open https://store.sony.co.th/cart and remove the game if it is still in the cart, so it can't end up in a
+  real console checkout.
 - If Sony's stock check keeps failing, Discord says it is **paused**. When checks work again, Discord says
   **working again**.
-- If the box says `(slow timer)`, Chrome is slowing this tab down. Add `store.sony.co.th` to
-  **Always keep these sites active**.
+- `(slow timer)` means the fast background timer couldn't start. While this tab is hidden Chrome then checks only
+  about once a minute, which is too slow for a Sony drop. Keep the Sony tab visible (its own window, not minimised)
+  and tell Claude.
 
 ### On a second PC (guard only)
 

@@ -98,8 +98,12 @@ test('Sony auto-checkout is wired: version, grant, stock loop, switch, worker ti
   assert.match(text, /name="autoCheckout"/);
   assert.ok(text.includes('Open Sony checkout by itself on a drop (this computer)'));
   assert.match(text, /autoCheckout: [^,}]*\.checked/);
-  assert.match(text, /act === 'testcheckout'\) PS5W\.runTestCheckout\(env, store\)/);
+  assert.match(text, /act === 'testcheckout'\) Promise\.resolve\(PS5W\.runTestCheckout\(env, store\)\)\.catch\(\(\) => \{\}\)/);
   assert.match(text, /new Blob\(/);
   assert.match(text, /slowTimer/);
   assert.match(text, /\.chk input/);
+});
+
+test('the blob worker timer is created only for the guard (Sony) tab', () => {
+  assert.match(text, /if \(store\.guard\) \{\s*try \{\s*const src = /);
 });

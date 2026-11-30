@@ -76,7 +76,7 @@ test('stockStep: the first drop opens the best console and records it', () => {
   const disc = item(3, 'disc');
   const s = PS5W.stockStep(null, { ok: true, items: [item(1, 'pro'), disc] }, 1000);
   assert.equal(s.open, disc);
-  assert.deepEqual(s.record, { opened: { 3: 1000 }, fails: 0 });
+  assert.deepEqual(s.record, { opened: { 3: 1000 }, fails: 0, last: { 3: 1000 } });
   assert.equal(s.alert, null);
 });
 
@@ -99,9 +99,9 @@ test('stockStep: once the opened one sells out, the next drop opens again', () =
   const first = PS5W.stockStep(null, { ok: true, items: [item(3, 'disc')] }, 1000);
   const gone = PS5W.stockStep(first.record, { ok: true, items: [] }, 2000);
   assert.deepEqual(gone.record.opened, {});
-  const next = PS5W.stockStep(gone.record, { ok: true, items: [item(3, 'disc')] }, 3000);
+  const next = PS5W.stockStep(gone.record, { ok: true, items: [item(3, 'disc')] }, 1000 + PS5W.STOCK_REOPEN_MS + 1);
   assert.equal(next.open.variantId, '3');
-  assert.deepEqual(next.record.opened, { 3: 3000 });
+  assert.deepEqual(next.record.opened, { 3: 1000 + PS5W.STOCK_REOPEN_MS + 1 });
 });
 
 test('stockStep: games only open nothing', () => {
@@ -113,7 +113,7 @@ test('stockStep: games only open nothing', () => {
 test('stockStep: a failed check keeps opened, counts fails, pauses exactly at 2', () => {
   const start = { opened: { 3: 1000 }, fails: 0 };
   const f1 = PS5W.stockStep(start, { ok: false, why: 'HTTP 429' }, 2000);
-  assert.deepEqual(f1.record, { opened: { 3: 1000 }, fails: 1 });
+  assert.deepEqual(f1.record, { opened: { 3: 1000 }, fails: 1, last: {} });
   assert.equal(f1.alert, null);
   assert.equal(f1.open, null);
   const f2 = PS5W.stockStep(f1.record, { ok: false, why: 'HTTP 429' }, 3000);
@@ -138,7 +138,36 @@ test('stockStep: a corrupted stored record counts as empty and never throws', ()
   for (const bad of ['x', [], null, undefined, 5, { opened: 'x' }, { opened: [] }, { opened: {}, fails: 'many' }]) {
     const s = PS5W.stockStep(bad, { ok: true, items: [disc] }, 1000);
     assert.equal(s.open, disc);
-    assert.deepEqual(s.record, { opened: { 3: 1000 }, fails: 0 });
+    assert.deepEqual(s.record, { opened: { 3: 1000 }, fails: 0, last: { 3: 1000 } });
+  }
+});
+
+test('stockStep: the same variant flickering absent then present within 3 min does not reopen', () => {
+  const first = PS5W.stockStep(null, { ok: true, items: [item(3, 'disc')] }, 1000);
+  const gone = PS5W.stockStep(first.record, { ok: true, items: [] }, 2000);
+  const back = PS5W.stockStep(gone.record, { ok: true, items: [item(3, 'disc')] }, 3000);
+  assert.equal(back.open, null);
+  assert.deepEqual(back.record.last, { 3: 1000 });
+  const later = PS5W.stockStep(back.record, { ok: true, items: [] }, 4000);
+  const open = PS5W.stockStep(later.record, { ok: true, items: [item(3, 'disc')] }, 1000 + PS5W.STOCK_REOPEN_MS);
+  assert.equal(open.open.variantId, '3');
+});
+
+test('stockStep: a different variant after the first vanished opens within the cooldown; old last entries are pruned', () => {
+  const first = PS5W.stockStep(null, { ok: true, items: [item(3, 'disc')] }, 1000);
+  const gone = PS5W.stockStep(first.record, { ok: true, items: [] }, 2000);
+  const other = PS5W.stockStep(gone.record, { ok: true, items: [item(2, 'digital')] }, 3000);
+  assert.equal(other.open.variantId, '2');
+  const picked = PS5W.stockStep(gone.record, { ok: true, items: [item(3, 'disc'), item(2, 'digital')] }, 3000);
+  assert.equal(picked.open.variantId, '2', 'best eligible console, not the cooled one');
+  const pruned = PS5W.stockStep(other.record, { ok: true, items: [item(2, 'digital')] }, 1000 + PS5W.STOCK_REOPEN_MS + 1000);
+  assert.deepEqual(pruned.record.last, { 2: 3000 });
+});
+
+test('stockStep: a corrupt last map counts as empty', () => {
+  for (const bad of [null, 'x', [1], 5]) {
+    const s = PS5W.stockStep({ opened: {}, fails: 0, last: bad }, { ok: true, items: [item(3, 'disc')] }, 1000);
+    assert.equal(s.open.variantId, '3');
   }
 });
 
@@ -373,4 +402,52 @@ test('guard box: stock lines, test button and titles', () => {
   assert.equal(PS5W.guardTitle('in', { lastCheck: 1 }), '🟢 Sony login OK');
   assert.equal(PS5W.pillText({ ...base, stock: { openedAt: 1 } }), '🛒 CHECKOUT OPEN · Sony');
   assert.match(PS5W.pillText({ ...base, stock: null }), /Sony login/);
+});
+
+test('runStock: openTab throws, the drop is still posted with the tap-the-link line and counts as opened', async () => {
+  const env = withSwitch(fakeEnv());
+  env.page = () => ({ status: 200, text: DROP });
+  env.openTab = () => { throw new Error('blocked'); };
+  const r = await PS5W.runStock(env, SONY);
+  assert.equal(r.delayMs, PS5W.STOCK_MS);
+  assert.equal(env.calls.post.length, 1);
+  const c = env.calls.post[0].content;
+  assert.match(c, /Couldn't open the tab by itself: tap the link below./);
+  assert.ok(c.includes(`${ORIGIN}/cart/3:1`));
+  assert.ok(c.indexOf("Couldn't open") < c.indexOf(`${ORIGIN}/cart/3:1`));
+  await PS5W.runStock(env, SONY);
+  assert.equal(env.calls.post.length, 1);
+});
+
+test('buildCheckoutOpen and buildTestCheckout: tabFailed adds the line, default does not', () => {
+  const it = item(3, 'disc');
+  assert.doesNotMatch(PS5W.buildCheckoutOpen(USER, it, false).content, /Couldn't open/);
+  assert.match(PS5W.buildCheckoutOpen(USER, it, false, true).content, /Couldn't open the tab by itself/);
+  assert.doesNotMatch(PS5W.buildTestCheckout(USER, it).content, /Couldn't open/);
+  assert.match(PS5W.buildTestCheckout(USER, it, true).content, /Couldn't open the tab by itself/);
+});
+
+test('runTestCheckout: openTab throws, resolves false and still posts once with the line', async () => {
+  const env = withSwitch(fakeEnv());
+  env.page = () => ({ status: 200, text: DROP });
+  env.openTab = () => { throw new Error('blocked'); };
+  assert.equal(await PS5W.runTestCheckout(env, SONY), false);
+  assert.equal(env.calls.post.length, 1);
+  assert.match(env.calls.post[0].content, /Couldn't open the tab by itself/);
+});
+
+test('runStock: switching off clears the opened line and re-renders the guard view without stock', async () => {
+  const env = withSwitch(fakeEnv());
+  const login = { status: 200, text: '<script>isLoggedIn: Boolean(7)</script>' };
+  env.page = (url) => (url.includes('/products.json') ? { status: 200, text: DROP } : login);
+  await PS5W.runGuard(env, SONY);
+  await PS5W.runStock(env, SONY);
+  assert.ok(env.calls.render[env.calls.render.length - 1].stock.openedTitle);
+  env.state.settings = GOOD;
+  await PS5W.runStock(env, SONY);
+  assert.equal(env.calls.render[env.calls.render.length - 1].stock, null);
+  env.state.settings = { ...GOOD, autoCheckout: true };
+  env.page = (url) => (url.includes('/products.json') ? { status: 200, text: feed([]) } : login);
+  await PS5W.runStock(env, SONY);
+  assert.equal(env.calls.render[env.calls.render.length - 1].stock.openedTitle, undefined);
 });

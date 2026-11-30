@@ -1144,6 +1144,7 @@ PS5W.STOCK_MS = 20000;
 PS5W.STOCK_JITTER_MS = 2000;
 PS5W.STOCK_FAIL1_MS = 120000; // after one failed check
 PS5W.STOCK_FAIL_MS = 300000; // after two or more
+PS5W.STOCK_REOPEN_MS = 180000; // the same variant never opens twice within 3 minutes
 PS5W.STOCK_KEY = 'sony-stock';
 PS5W.SONY_FEEDS = [
   '/collections/playstation/products.json?limit=250&page=1',
@@ -1200,23 +1201,32 @@ PS5W.pickConsole = function pickConsole(items) {
   return best;
 };
 
-// prev: the stored { opened: { [variantId]: openedAt }, fails } (anything else counts as empty).
+// prev: the stored { opened: { [variantId]: openedAt }, fails, last: { [variantId]: openedAt } } (anything else counts as empty).
 // Opens at most one console per drop: nothing opens while an already-opened variant is still in stock.
+// last remembers each opening for STOCK_REOPEN_MS, so a feed flicker can't open the same variant twice.
 PS5W.stockStep = function stockStep(prev, result, now) {
   const p = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : {};
   const opened = p.opened && typeof p.opened === 'object' && !Array.isArray(p.opened) ? p.opened : {};
   const fails = Number.isInteger(p.fails) && p.fails > 0 ? p.fails : 0;
+  const lastIn = p.last && typeof p.last === 'object' && !Array.isArray(p.last) ? p.last : {};
   if (!result.ok) {
     const n = fails + 1;
-    return { record: { opened: { ...opened }, fails: n }, open: null, alert: n === 2 ? 'paused' : null };
+    return { record: { opened: { ...opened }, fails: n, last: { ...lastIn } }, open: null, alert: n === 2 ? 'paused' : null };
+  }
+  const last = {};
+  for (const id of Object.keys(lastIn)) {
+    if (Number.isFinite(lastIn[id]) && now - lastIn[id] < PS5W.STOCK_REOPEN_MS) last[id] = lastIn[id];
   }
   const inStock = new Set(result.items.map((i) => i.variantId));
   const kept = {};
   for (const id of Object.keys(opened)) if (inStock.has(id)) kept[id] = opened[id];
   const alert = fails >= 2 ? 'resumed' : null;
-  const best = Object.keys(kept).length ? null : PS5W.pickConsole(result.items);
-  if (best) kept[best.variantId] = now;
-  return { record: { opened: kept, fails: 0 }, open: best, alert };
+  const best = Object.keys(kept).length ? null : PS5W.pickConsole(result.items.filter((i) => !(i.variantId in last)));
+  if (best) {
+    kept[best.variantId] = now;
+    last[best.variantId] = now;
+  }
+  return { record: { opened: kept, fails: 0, last }, open: best, alert };
 };
 
 PS5W.stockDelay = function stockDelay(fails, random) {
@@ -1225,10 +1235,13 @@ PS5W.stockDelay = function stockDelay(fails, random) {
   return PS5W.STOCK_MS - PS5W.STOCK_JITTER_MS + Math.floor(random * 2 * PS5W.STOCK_JITTER_MS);
 };
 
-PS5W.buildCheckoutOpen = function buildCheckoutOpen(userId, item, loggedOut) {
+const TAB_FAILED_LINE = "Couldn't open the tab by itself: tap the link below.";
+
+PS5W.buildCheckoutOpen = function buildCheckoutOpen(userId, item, loggedOut, tabFailed = false) {
   const out = loggedOut ? '\nYou look logged out: log in on the checkout page.' : '';
+  const fail = tabFailed ? `\n${TAB_FAILED_LINE}` : '';
   return {
-    content: `<@${userId}> 🛒 **Sony checkout is open on ${PS5W.LABEL}**: go pay now, it isn't yours until you pay.\n${item.title} · ฿${item.price}${out}\n${item.buyUrl}`,
+    content: `<@${userId}> 🛒 **Sony checkout is open on ${PS5W.LABEL}**: go pay now, it isn't yours until you pay.\n${item.title} · ฿${item.price}${out}${fail}\n${item.buyUrl}`,
     allowed_mentions: { users: [userId] },
   };
 };
@@ -1247,9 +1260,10 @@ PS5W.buildStockResumed = function buildStockResumed() {
   };
 };
 
-PS5W.buildTestCheckout = function buildTestCheckout(userId, item) {
+PS5W.buildTestCheckout = function buildTestCheckout(userId, item, tabFailed = false) {
+  const fail = tabFailed ? `\n${TAB_FAILED_LINE}` : '';
   return {
-    content: `<@${userId}> 🧪 **Test: Sony checkout opened on ${PS5W.LABEL}** for "${item.title}". It is not a console: close that tab, don't pay.`,
+    content: `<@${userId}> 🧪 **Test: Sony checkout opened on ${PS5W.LABEL}** for "${item.title}". It is not a console: close that tab, don't pay.${fail}`,
     allowed_mentions: { users: [userId] },
   };
 };
@@ -1279,6 +1293,8 @@ PS5W.runStock = async function runStock(env, store) {
   const { settings, errors } = PS5W.cleanSettings(env.settings());
   if (errors.length || !settings.autoCheckout) {
     mem.stock = null;
+    mem.opened = null;
+    if (mem.view && mem.view.guard) show(env, mem, { ...mem.view, stock: null });
     return { delayMs: PS5W.STOCK_MS, off: true };
   }
   const now = env.now();
@@ -1287,10 +1303,11 @@ PS5W.runStock = async function runStock(env, store) {
   const step = PS5W.stockStep(prev, result, now);
   env.setItems(PS5W.STOCK_KEY, step.record);
   if (step.open) {
-    env.openTab(step.open.buyUrl);
+    let tabOk = true;
+    try { env.openTab(step.open.buyUrl); } catch (e) { tabOk = false; }
     const login = env.getItems(PS5W.GUARD_KEY);
     const loggedOut = !!login && typeof login === 'object' && login.state === 'out';
-    mem.discordOk = await settled(() => env.postDiscord(PS5W.buildCheckoutOpen(settings.userId, step.open, loggedOut)));
+    mem.discordOk = await settled(() => env.postDiscord(PS5W.buildCheckoutOpen(settings.userId, step.open, loggedOut, !tabOk)));
     mem.opened = { openedAt: now, openedTitle: step.open.title };
   }
   if (step.alert) {
@@ -1318,9 +1335,10 @@ PS5W.runTestCheckout = async function runTestCheckout(env, store) {
   if (!result.ok) return false;
   const game = result.items.find((i) => !i.console);
   if (!game) return false;
-  env.openTab(game.buyUrl);
-  await settled(() => env.postDiscord(PS5W.buildTestCheckout(settings.userId, game)));
-  return true;
+  let tabOk = true;
+  try { env.openTab(game.buyUrl); } catch (e) { tabOk = false; }
+  await settled(() => env.postDiscord(PS5W.buildTestCheckout(settings.userId, game, !tabOk)));
+  return tabOk;
 };
 
 // ---------------------------------------------------------------- browser
@@ -1412,25 +1430,27 @@ function bootstrap() {
   let worker = null;
   let nextTimerId = 0;
   const timerCallbacks = new Map();
-  try {
-    const src = "onmessage = (e) => setTimeout(() => postMessage(e.data.id), e.data.ms);";
-    worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-    worker.onmessage = (e) => {
-      const fn = timerCallbacks.get(e.data);
-      timerCallbacks.delete(e.data);
-      if (fn) fn();
-    };
-    worker.onerror = () => {
+  if (store.guard) {
+    try {
+      const src = "onmessage = (e) => setTimeout(() => postMessage(e.data.id), e.data.ms);";
+      worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      worker.onmessage = (e) => {
+        const fn = timerCallbacks.get(e.data);
+        timerCallbacks.delete(e.data);
+        if (fn) fn();
+      };
+      worker.onerror = () => {
+        worker = null;
+        slowTimer = true;
+        // Timers already handed to the dead worker would never fire: run them on the main thread instead.
+        const pending = [...timerCallbacks.values()];
+        timerCallbacks.clear();
+        pending.forEach((fn) => setTimeout(fn, 1000));
+      };
+    } catch (e) {
       worker = null;
       slowTimer = true;
-      // Timers already handed to the dead worker would never fire: run them on the main thread instead.
-      const pending = [...timerCallbacks.values()];
-      timerCallbacks.clear();
-      pending.forEach((fn) => setTimeout(fn, 1000));
-    };
-  } catch (e) {
-    worker = null;
-    slowTimer = true;
+    }
   }
   function after(ms, fn) {
     if (!worker) {
@@ -1648,7 +1668,7 @@ function bootstrap() {
       // From the form, Test saves first, so a test only ever uses stored, valid settings.
       if (editing && !saveForm()) return;
       PS5W.sendTest(env, store);
-    } else if (act === 'testcheckout') PS5W.runTestCheckout(env, store);
+    } else if (act === 'testcheckout') Promise.resolve(PS5W.runTestCheckout(env, store)).catch(() => {});
     else if (act === 'settings') {
       editing = true;
       draw(setupView(PS5W.cleanSettings(readSettings()).settings, []));
