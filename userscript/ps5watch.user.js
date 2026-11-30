@@ -297,6 +297,7 @@ PS5W.cleanSettings = function cleanSettings(raw) {
     hcKey: String(r.hcKey == null ? '' : r.hcKey).trim(),
     // Letters (any language), digits, spaces and - _ only: it goes into Discord messages, so no mentions or markdown.
     device: String(r.device == null ? '' : r.device).replace(/[^\p{L}\p{M}\p{N} _-]/gu, ' ').split(/\s+/).filter(Boolean).join(' ').slice(0, 24).trim(),
+    autoCheckout: r.autoCheckout === true,
   };
   const errors = [];
   if (!/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\/\d+\/[\w-]+$/.test(settings.webhook)) errors.push('Discord webhook link');
@@ -1111,6 +1112,122 @@ PS5W.runGuard = async function runGuard(env, store) {
     return { delayMs, reload: true };
   }
   return { delayMs: PS5W.GUARD_RECHECK_MS, reload: false };
+};
+
+// ---------------------------------------------------------------- sony auto-checkout
+// The guard tab checks Sony's Shopify feeds and opens the checkout page when a console drops. It never pays or clicks.
+PS5W.STOCK_MS = 20000;
+PS5W.STOCK_JITTER_MS = 2000;
+PS5W.STOCK_FAIL1_MS = 120000; // after one failed check
+PS5W.STOCK_FAIL_MS = 300000; // after two or more
+PS5W.STOCK_KEY = 'sony-stock';
+PS5W.SONY_FEEDS = [
+  '/collections/playstation/products.json?limit=250&page=1',
+  '/collections/console/products.json?limit=250&page=1',
+];
+
+const MODEL_RANK = { disc: 0, digital: 1, pro: 2, other: 3 };
+
+PS5W.sonyModel = function sonyModel(title, handle) {
+  const t = squashSpaces(title);
+  const h = String(handle || '');
+  if (/\bpro\b/i.test(t) || /cfi-7\d{3}/i.test(t)) return 'pro';
+  if (/digital/i.test(t) || /cfi-\d{4}\s*b\d{2}/i.test(t) || /(^|-)de(-|$)/.test(h)) return 'digital';
+  if (/\bdisc\b/i.test(t) || /cfi-\d{4}\s*a\d{2}/i.test(t) || /disc/i.test(h)) return 'disc';
+  return 'other';
+};
+
+// One item per product (its first buyable variant), like ps5snipe/checkers/shopify.py: available and price > 0.
+PS5W.parseSonyFeed = function parseSonyFeed(status, text, origin) {
+  if (status !== 200) return { ok: false, why: `HTTP ${status}` };
+  let data;
+  try {
+    data = JSON.parse(text);
+  } catch (e) {
+    return { ok: false, why: 'not JSON (challenge page?)' };
+  }
+  if (!data || !Array.isArray(data.products)) return { ok: false, why: 'unexpected reply' };
+  const items = [];
+  for (const p of data.products) {
+    if (!p || typeof p !== 'object') continue;
+    const v = (Array.isArray(p.variants) ? p.variants : []).find((x) => x && x.available === true && Number(x.price) > 0);
+    if (!v) continue;
+    const title = String(p.title || '');
+    const handle = String(p.handle || '');
+    items.push({
+      variantId: String(v.id),
+      title,
+      handle,
+      price: String(v.price),
+      console: PS5W.isConsole(title),
+      model: PS5W.sonyModel(title, handle),
+      url: `${origin}/products/${handle}`,
+      buyUrl: `${origin}/cart/${v.id}:1`,
+    });
+  }
+  return { ok: true, items };
+};
+
+PS5W.pickConsole = function pickConsole(items) {
+  let best = null;
+  for (const i of items) {
+    if (i.console && (!best || MODEL_RANK[i.model] < MODEL_RANK[best.model])) best = i;
+  }
+  return best;
+};
+
+// prev: the stored { opened: { [variantId]: openedAt }, fails } (anything else counts as empty).
+// Opens at most one console per drop: nothing opens while an already-opened variant is still in stock.
+PS5W.stockStep = function stockStep(prev, result, now) {
+  const p = prev && typeof prev === 'object' && !Array.isArray(prev) ? prev : {};
+  const opened = p.opened && typeof p.opened === 'object' && !Array.isArray(p.opened) ? p.opened : {};
+  const fails = Number.isInteger(p.fails) && p.fails > 0 ? p.fails : 0;
+  if (!result.ok) {
+    const n = fails + 1;
+    return { record: { opened: { ...opened }, fails: n }, open: null, alert: n === 2 ? 'paused' : null };
+  }
+  const inStock = new Set(result.items.map((i) => i.variantId));
+  const kept = {};
+  for (const id of Object.keys(opened)) if (inStock.has(id)) kept[id] = opened[id];
+  const alert = fails >= 2 ? 'resumed' : null;
+  const best = Object.keys(kept).length ? null : PS5W.pickConsole(result.items);
+  if (best) kept[best.variantId] = now;
+  return { record: { opened: kept, fails: 0 }, open: best, alert };
+};
+
+PS5W.stockDelay = function stockDelay(fails, random) {
+  if (fails >= 2) return PS5W.STOCK_FAIL_MS;
+  if (fails === 1) return PS5W.STOCK_FAIL1_MS;
+  return PS5W.STOCK_MS - PS5W.STOCK_JITTER_MS + Math.floor(random * 2 * PS5W.STOCK_JITTER_MS);
+};
+
+PS5W.buildCheckoutOpen = function buildCheckoutOpen(userId, item, loggedOut) {
+  const out = loggedOut ? '\nYou look logged out: log in on the checkout page.' : '';
+  return {
+    content: `<@${userId}> 🛒 **Sony checkout is open on ${PS5W.LABEL}**: go pay now, it isn't yours until you pay.\n${item.title} · ฿${item.price}${out}\n${item.buyUrl}`,
+    allowed_mentions: { users: [userId] },
+  };
+};
+
+PS5W.buildStockPaused = function buildStockPaused(userId, why) {
+  return {
+    content: `<@${userId}> ⚠️ **Sony stock check is failing on ${PS5W.LABEL}** (${why}). Auto-checkout is paused and retries every 5 min; GitHub still watches Sony.`,
+    allowed_mentions: { users: [userId] },
+  };
+};
+
+PS5W.buildStockResumed = function buildStockResumed() {
+  return {
+    content: `✅ Sony stock check is working again on ${PS5W.LABEL}. Auto-checkout is back on.`,
+    allowed_mentions: { parse: [] },
+  };
+};
+
+PS5W.buildTestCheckout = function buildTestCheckout(userId, item) {
+  return {
+    content: `<@${userId}> 🧪 **Test: Sony checkout opened on ${PS5W.LABEL}** for "${item.title}". It is not a console: close that tab, don't pay.`,
+    allowed_mentions: { users: [userId] },
+  };
 };
 
 // ---------------------------------------------------------------- browser

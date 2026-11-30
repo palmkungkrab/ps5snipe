@@ -78,7 +78,7 @@ test('hcUrl', () => assert.equal(PS5W.hcUrl('k1', 'powerbuy'), 'https://hc-ping.
 test('cleanSettings accepts good values and trims', () => {
   const r = PS5W.cleanSettings({ webhook: `  ${FAKE_HOOK}\n`, userId: ` ${FAKE_ID}\n`, hcKey: '\nabcd1234_-X ' });
   assert.deepEqual(r.errors, []);
-  assert.deepEqual(r.settings, { webhook: FAKE_HOOK, userId: FAKE_ID, hcKey: 'abcd1234_-X', device: '' });
+  assert.deepEqual(r.settings, { webhook: FAKE_HOOK, userId: FAKE_ID, hcKey: 'abcd1234_-X', device: '', autoCheckout: false });
 });
 
 test('cleanSettings accepts discordapp.com webhooks', () => {
